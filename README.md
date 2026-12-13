@@ -10,6 +10,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
 ![MetalFX & VideoToolbox](https://img.shields.io/badge/GPU-MetalFX%20%2B%20VideoToolbox-2ee68d.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![YouTube Demo](https://img.shields.io/badge/YouTube-Live%20Demo-FF0000.svg?logo=youtube&logoColor=white)](https://youtu.be/9In5MIadRWY)
 [![Blog Story](https://img.shields.io/badge/blog-Read%20the%20build%20story-FFD700.svg)](https://kanakjr.in/blog/castlight-xbox-series-s-mac)
 
 <br>
@@ -32,6 +33,8 @@ I started out playing Xbox over Wi-Fi using [iGreenLight](https://github.com/and
 ---
 
 ## Before vs. After (Xbox Series S → Mac 1440p)
+
+> **[Watch the live 1440p Before vs. After demo on YouTube](https://youtu.be/9In5MIadRWY)**
 
 <div align="center">
 
