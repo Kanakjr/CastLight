@@ -47,12 +47,15 @@ enum DisplayRotation: Int, CaseIterable, Identifiable, Codable {
 }
 
 enum UpscalerMode: String, CaseIterable, Identifiable, Codable {
-    case off, metalFXSpatial, videoToolboxPlusMetalFX
+    case off, metalFXSpatial, metalFXTemporal, fsr1, nvidiaNIS, videoToolboxPlusMetalFX
     var id: String { rawValue }
     var label: String {
         switch self {
         case .off: "Off (Bilinear)"
         case .metalFXSpatial: "MetalFX Spatial"
+        case .metalFXTemporal: "MetalFX Temporal (Motion AA)"
+        case .fsr1: "AMD FSR 1.0 (EASU + RCAS)"
+        case .nvidiaNIS: "NVIDIA NIS (Directional)"
         case .videoToolboxPlusMetalFX: "VideoToolbox ML + MetalFX"
         }
     }

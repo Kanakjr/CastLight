@@ -2,7 +2,7 @@
 
 # CastLight
 
-### Native macOS HDMI capture viewer with MetalFX spatial upscaling, FidelityFX RCAS sharpening, and 2× ML / Optical-Flow frame generation for Apple Silicon.
+### Native macOS HDMI capture viewer with NVIDIA NIS, AMD FSR 1.0, MetalFX upscaling, FidelityFX RCAS sharpening, and 2× ML / Optical-Flow frame generation for Apple Silicon.
 
 Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via a USB 3.0 UVC capture card — zero Electron, zero OBS overhead, pure Swift + Metal.
 
@@ -25,7 +25,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 
 Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode, but they often lock heavy games to **1080p at 30 fps** — leaving foliage, hair, clothing textures, and distant geometry soft when stretched onto a 1440p or 4K desktop monitor. **CastLight** captures the uncompressed HDMI feed via a USB 3.0 UVC card (`UGREEN 15389`, 5 Gbps `yuvs` 4:2:2) and turns your Apple Silicon Mac into a real-time console upscaler and low-latency display:
 
-- **1080p → 1440p / 4K in `~2.5 ms` GPU time**: **MetalFX Spatial** (`MTLFXSpatialScaler`) + **Luma-Guided Chroma Reconstruction** + **FidelityFX RCAS** reconstruct crisp edge and surface detail (`×2.01` measured sharpness gain) without blowing out contrast (`×1.01`) or color (`×1.00`)
+- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Choose live between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 (12-tap EASU + RCAS)**, or **MetalFX Temporal** — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
 - **30 fps Quality Mode → Smooth 60 fps**: Detect repeated console frames carried inside a `60 Hz` HDMI signal and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
 - **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount = 2`, draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
 - **Measure every tweak**: Interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
@@ -112,7 +112,7 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 ### Picture & Upscaling
 - **Zero-copy UVC capture** supporting `4:2:2` uncompressed (`yuvs` / `2vuy`), `4:2:0` (`420v` / `420f` / 10-bit `x420`), and `BGRA`.
 - **macOS 60 fps hardware rate lock**: re-applies `activeFormat` and `activeVideoMinFrameDuration` inside `commitConfiguration()`, immediately after `session.startRunning()`, and `0.25s` later so macOS CMIO does not revert UVC cards back to 20/30 fps defaults.
-- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **MetalFX Spatial**, **FidelityFX RCAS (0–10)**, and **Debanding**.
+- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **Spatial / Directional Upscalers** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus experimental **MetalFX Temporal** & **VideoToolbox ML** for ≤720p), **FidelityFX RCAS (0–10)**, and **Debanding**.
 - **Built-in 3D `.cube` LUTs** (*Vice Warmth*, *Filmic S-Curve*, *Vivid Pop*, *Deep Blacks*) plus custom `.cube` file loading, rotation (`0°`/`90°`/`180°`/`270°`), overscan crop, ambient letterbox glow, and optional HDR/EDR expansion.
 
 ### Low Latency & 2× Frame Generation
@@ -177,7 +177,13 @@ xcodebuild -project CastLight.xcodeproj -scheme CastLight -configuration Debug -
 xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build
 ```
 
-Test suites (`15` tests across `6` suites): `AudioRingBufferTests`, `CubeLUTTests`, `DiagnosticsTests`, `FrameGeneratorTests`, `OpticalFlowTests`, and `RenderPipelineTests`.
+Test suites (`17` tests across `7` suites): `AudioRingBufferTests`, `CubeLUTTests`, `DiagnosticsTests`, `FrameGeneratorTests`, `OpticalFlowTests`, `RenderPipelineTests`, and `UpscalerBenchmarkTests` (opt-in via `CASTLIGHT_BENCH_DIR`).
+
+---
+
+## Upscaling Technologies & Benchmarks
+
+Compare **NVIDIA NIS (Directional)**, **Apple MetalFX Spatial**, **AMD FSR 1.0 (EASU + RCAS)**, **Apple MetalFX Temporal**, and **Apple VideoToolbox ML** head-to-head on captured Xbox Series S GTA VI `1080p → 1440p` stills and moving gameplay sequences in **[`UPSCALER_BENCHMARK.md`](UPSCALER_BENCHMARK.md)** (complete metrics tables + 2×/3× pixel zoom comparison images).
 
 ---
 
@@ -191,7 +197,7 @@ Test suites (`15` tests across `6` suites): `AudioRingBufferTests`, `CubeLUTTest
 
 ## Acknowledgments
 
-Architecture and the 10-bit Metal / MetalFX / VideoToolbox picture pipeline were directly inspired by [**iGreenLight**](https://github.com/andreencar/iGreenLight) (`AVCaptureSession` HDMI/UVC adaptation for wired consoles).
+Architecture and the 10-bit Metal / MetalFX / VideoToolbox picture pipeline were directly inspired by [**iGreenLight**](https://github.com/andreencar/iGreenLight) (`AVCaptureSession` HDMI/UVC adaptation for wired consoles). Directional compute upscalers implement clean-room Metal ports of **AMD FidelityFX FSR 1.0** (`MIT`) and **NVIDIA Image Scaling v1.0.3** (`MIT`).
 
 ## License
 

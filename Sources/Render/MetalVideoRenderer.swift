@@ -40,6 +40,13 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private var presentPipelineEDR: MTLRenderPipelineState!
     private var downsamplePipeline: MTLRenderPipelineState!
     private var ambientPipeline: MTLRenderPipelineState!
+    private var fsr1Pipeline: MTLComputePipelineState!
+    private var nisPipeline: MTLComputePipelineState!
+    private var flowLumaPipeline: MTLComputePipelineState!
+    private var flowDownPipeline: MTLComputePipelineState!
+    private var flowMatchPipeline: MTLComputePipelineState!
+    private var flowSmoothPipeline: MTLComputePipelineState!
+    private var depthFillPipeline: MTLComputePipelineState!
 
     struct Config: Equatable {
         var scaling: ScalingMode = .fit
@@ -146,10 +153,21 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private var rgbTexture: MTLTexture?
     private var rawTexture: MTLTexture?
     private var upscaledTexture: MTLTexture?
+    private var computeUpscaledTexture: MTLTexture?
     #if canImport(MetalFX)
     private var scaler: MTLFXSpatialScaler?
+    private var temporalScaler: MTLFXTemporalScaler?
     #endif
     private var scalerKey: (Int, Int, Int, Int) = (0, 0, 0, 0)
+    private var temporalKey: (Int, Int, Int, Int) = (0, 0, 0, 0)
+    private var temporalOutputTexture: MTLTexture?
+    private var temporalDepthTexture: MTLTexture?
+    private var temporalMotionTexture: MTLTexture?
+    private var temporalPrevPyr: [MTLTexture] = []
+    private var temporalCurrPyr: [MTLTexture] = []
+    private var temporalFlowPyr: [MTLTexture] = []
+    private var temporalDepthPrimed = false
+    private var temporalNeedsReset = true
     private var ambientMips: MTLTexture?
     private var ambientTexture: MTLTexture?
     private var ambientPrimed = false
@@ -227,6 +245,22 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         presentPipelineEDR = try pipeline("present_fragment", .rgba16Float)
         downsamplePipeline = try pipeline("downsample_fragment", .bgra8Unorm)
         ambientPipeline = try pipeline("ambient_fragment", .rgba16Float, blend: true)
+        guard let fsrFn = lib.makeFunction(name: "fsr1_easu"),
+              let nisFn = lib.makeFunction(name: "nvidia_nis_scaler"),
+              let lumaFn = lib.makeFunction(name: "rgb_to_luma"),
+              let downFn = lib.makeFunction(name: "luma_downsample_2x"),
+              let matchFn = lib.makeFunction(name: "optical_flow_match"),
+              let smoothFn = lib.makeFunction(name: "optical_flow_smooth_upscale"),
+              let depthFn = lib.makeFunction(name: "fill_uniform_depth") else {
+            throw SetupError(errorDescription: "Missing compute kernels in Shaders.metal.")
+        }
+        fsr1Pipeline = try device.makeComputePipelineState(function: fsrFn)
+        nisPipeline = try device.makeComputePipelineState(function: nisFn)
+        flowLumaPipeline = try device.makeComputePipelineState(function: lumaFn)
+        flowDownPipeline = try device.makeComputePipelineState(function: downFn)
+        flowMatchPipeline = try device.makeComputePipelineState(function: matchFn)
+        flowSmoothPipeline = try device.makeComputePipelineState(function: smoothFn)
+        depthFillPipeline = try device.makeComputePipelineState(function: depthFn)
         dummyLUTTexture = Self.makeDummy3DTexture(device: device)
     }
 
@@ -468,6 +502,90 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         1.5 / 255.0
     }
 
+    private struct LayoutGeometry {
+        let targetW: Int
+        let targetH: Int
+        let uvScale: SIMD2<Float>
+        let uvOffset: SIMD2<Float>
+        let rotatedQuarter: Int
+        let wantAmbient: Bool
+    }
+
+    private static func computeLayout(rawW: Int, rawH: Int, drawableW: Int, drawableH: Int, config: Config) -> LayoutGeometry {
+        let rotatedQuarter = config.rotation.rawValue / 90
+        let swapAxes = (rotatedQuarter % 2) == 1
+        let sw = Double(max(1, swapAxes ? rawH : rawW))
+        let sh = Double(max(1, swapAxes ? rawW : rawH))
+        let dw = Double(drawableW), dh = Double(drawableH)
+
+        var cw = dw, ch = dh
+        switch config.scaling {
+        case .stretch: break
+        case .fit: let s = min(dw / sw, dh / sh); cw = sw * s; ch = sh * s
+        case .zoom: let s = max(dw / sw, dh / sh); cw = sw * s; ch = sh * s
+        }
+        let targetW = Int((swapAxes ? ch : cw).rounded())
+        let targetH = Int((swapAxes ? cw : ch).rounded())
+        let uvScaleX = Float((swapAxes ? dh : dw) / (swapAxes ? ch : cw))
+        let uvScaleY = Float((swapAxes ? dw : dh) / (swapAxes ? cw : ch))
+        let uvOffX = Float(-((swapAxes ? dh : dw) - (swapAxes ? ch : cw)) / 2 / (swapAxes ? ch : cw))
+        let uvOffY = Float(-((swapAxes ? dw : dh) - (swapAxes ? cw : ch)) / 2 / (swapAxes ? cw : ch))
+        let wantAmbient = config.ambient && config.scaling == .fit && (dw - cw >= 1 || dh - ch >= 1)
+        return LayoutGeometry(
+            targetW: targetW,
+            targetH: targetH,
+            uvScale: SIMD2(uvScaleX, uvScaleY),
+            uvOffset: SIMD2(uvOffX, uvOffY),
+            rotatedQuarter: rotatedQuarter,
+            wantAmbient: wantAmbient
+        )
+    }
+
+    private func makeStatusLabel(rawW: Int, rawH: Int, outW: Int, outH: Int, preUpscaled: Bool,
+                                 upscaleActive: Bool, vtActive: Bool, config: Config,
+                                 edrDrawable: Bool, peak: Float) -> String {
+        var parts: [String] = []
+        if vtActive, #available(macOS 26.0, *) { parts.append("VT ML \(vtsr?.lastStatus ?? "")") }
+        if upscaleActive {
+            let tag: String
+            if preUpscaled { tag = "MetalFX" }
+            else {
+                switch config.upscaler {
+                case .fsr1: tag = "FSR 1.0"
+                case .nvidiaNIS: tag = "NVIDIA NIS"
+                case .metalFXTemporal: tag = "MetalFX Temporal"
+                default: tag = "MetalFX"
+                }
+            }
+            parts.append("\(tag) \(rawW)×\(rawH)→\(outW)×\(outH)")
+        } else {
+            parts.append("Bilinear \(rawW)×\(rawH)")
+        }
+        if config.sharpness > 0 {
+            let sharpLabel = (upscaleActive && !preUpscaled && config.upscaler == .nvidiaNIS) ? "DirSharp" : "RCAS"
+            parts.append("\(sharpLabel) \(config.sharpness)")
+        }
+        if config.deband { parts.append("Deband") }
+        if config.lutPreset != .none && lutTexture != nil { parts.append("LUT \(config.lutPreset.label)") }
+        if edrDrawable && config.edr != .off { parts.append(String(format: "EDR ×%.1f", peak)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func makePresentParams(layout: LayoutGeometry, rgbWidth: Int, rgbHeight: Int,
+                                   config: Config, peak: Float, edrDrawable: Bool,
+                                   ambientActive: Bool, skipRCAS: Bool = false) -> PresentParams {
+        let lobe = skipRCAS ? 0 : Self.sharpenLobe(sharpness: config.sharpness)
+        let threshold = config.deband ? Self.debandThreshold() : 0
+        return PresentParams(
+            uv: SIMD4(layout.uvScale.x, layout.uvScale.y, layout.uvOffset.x, layout.uvOffset.y),
+            deband: SIMD4(16 / Float(max(1, rgbWidth)), 16 / Float(max(1, rgbHeight)), threshold, 1.0 / 255.0),
+            edr: SIMD4(peak, 0.5, frameSeed, edrDrawable ? 1 : 0),
+            ambient: SIMD4(ambientActive ? 1 : 0, 0.75, 0.3, 1.15),
+            sharpen: SIMD4(lobe, Float(max(0, min(0.10, config.overscanPercent / 100.0))), Float(layout.rotatedQuarter), 0),
+            extras: SIMD4(Float(config.lutIntensity), config.splitScreenEnabled ? 1 : 0, Float(config.splitScreenPosition), lutTexture != nil ? 1 : 0)
+        )
+    }
+
     @discardableResult
     private func render(_ item: RenderInputFrame?, width: Int, height: Int, edrDrawable: Bool, config: Config,
                         headroom: Float, at tickTime: CFTimeInterval, force: Bool,
@@ -485,6 +603,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
         if config.upscaler != lastUpscaler {
             if lastUpscaler == .videoToolboxPlusMetalFX, #available(macOS 26.0, *) { vtsr?.reset() }
+            if config.upscaler == .metalFXTemporal { temporalNeedsReset = true }
             lastUpscaler = config.upscaler
         }
 
@@ -508,21 +627,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 rawW = sw; rawH = sh; preUpscaled = pu
             }
         }
-        let rotatedQuarter = config.rotation.rawValue / 90
-        let swapAxes = (rotatedQuarter % 2) == 1
-        let sw = Double(max(1, swapAxes ? rawH : rawW))
-        let sh = Double(max(1, swapAxes ? rawW : rawH))
-        let dw = Double(width), dh = Double(height)
-
-        var cw = dw, ch = dh
-        switch config.scaling {
-        case .stretch: break
-        case .fit: let s = min(dw / sw, dh / sh); cw = sw * s; ch = sh * s
-        case .zoom: let s = max(dw / sw, dh / sh); cw = sw * s; ch = sh * s
-        }
-        // Target MetalFX size in unrotated source orientation
-        let targetW = Int((swapAxes ? ch : cw).rounded())
-        let targetH = Int((swapAxes ? cw : ch).rounded())
+        let layout = Self.computeLayout(rawW: rawW, rawH: rawH, drawableW: width, drawableH: height, config: config)
 
         let encodeStart = CACurrentMediaTime()
         var vtActive = false
@@ -530,7 +635,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             let keepRaw = config.splitScreenEnabled || wantPair
             switch item.source {
             case .pixelBuffer(let pb):
-                vtActive = convert(pb, ptsNs: item.ptsNs, cmd: cmd, targetWidth: targetW, targetHeight: targetH,
+                vtActive = convert(pb, ptsNs: item.ptsNs, cmd: cmd, targetWidth: layout.targetW, targetHeight: layout.targetH,
                                    upscaler: config.upscaler, chromaUpsampling: config.chromaUpsampling,
                                    videoRange: config.videoRange, keepRaw: keepRaw)
                 rawMatchesRGB = keepRaw
@@ -558,49 +663,35 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             return false
         }
 
-        let wantAmbient = config.ambient && config.scaling == .fit && (dw - cw >= 1 || dh - ch >= 1)
-        if !wantAmbient { ambientPrimed = false }
+        if !layout.wantAmbient { ambientPrimed = false }
         else if item != nil || !ambientPrimed { updateAmbient(from: rgb, cmd: cmd, at: tickTime) }
-        let ambientSource = wantAmbient && ambientPrimed ? ambientTexture : nil
+        let ambientSource = layout.wantAmbient && ambientPrimed ? ambientTexture : nil
 
         var source: MTLTexture = rgb
-        if !preUpscaled, config.upscaler != .off, targetW >= rgb.width, targetH >= rgb.height,
-           targetW * targetH > rgb.width * rgb.height, targetW <= 16384, targetH <= 16384 {
-            if let up = upscale(rgb, to: targetW, targetH, cmd) {
+        if !preUpscaled, config.upscaler != .off, layout.targetW >= rgb.width, layout.targetH >= rgb.height,
+           layout.targetW * layout.targetH > rgb.width * rgb.height, layout.targetW <= 16384, layout.targetH <= 16384 {
+            if config.upscaler == .metalFXTemporal && item == nil, let cachedTemporal = temporalOutputTexture,
+               cachedTemporal.width == layout.targetW, cachedTemporal.height == layout.targetH {
+                source = cachedTemporal; metalFXActive = true
+            } else if let up = upscale(rgb, to: layout.targetW, layout.targetH, mode: config.upscaler, sharpness: config.sharpness, cmd) {
                 source = up; metalFXActive = true
             } else { metalFXActive = false }
         } else {
             metalFXActive = preUpscaled
         }
 
-        let lobe = Self.sharpenLobe(sharpness: config.sharpness)
-        let threshold = config.deband ? Self.debandThreshold() : 0
         var label = ""
         if item != nil {
-            var parts: [String] = []
-            if vtActive, #available(macOS 26.0, *) { parts.append("VT ML \(vtsr?.lastStatus ?? "")") }
-            parts.append(metalFXActive ? "MetalFX \(rawW)×\(rawH)→\(source.width)×\(source.height)" : "Bilinear \(rawW)×\(rawH)")
-            if config.sharpness > 0 { parts.append("RCAS \(config.sharpness)") }
-            if config.deband { parts.append("Deband") }
-            if config.lutPreset != .none && lutTexture != nil { parts.append("LUT \(config.lutPreset.label)") }
-            if edrDrawable && config.edr != .off { parts.append(String(format: "EDR ×%.1f", peak)) }
-            label = parts.joined(separator: " · ")
+            label = makeStatusLabel(rawW: rawW, rawH: rawH, outW: source.width, outH: source.height,
+                                    preUpscaled: preUpscaled, upscaleActive: metalFXActive, vtActive: vtActive,
+                                    config: config, edrDrawable: edrDrawable, peak: peak)
             frameSeed = Float((frameCount &* 37) % 1024)
         }
 
-        let uvScaleX = Float((swapAxes ? dh : dw) / (swapAxes ? ch : cw))
-        let uvScaleY = Float((swapAxes ? dw : dh) / (swapAxes ? cw : ch))
-        let uvOffX = Float(-((swapAxes ? dh : dw) - (swapAxes ? ch : cw)) / 2 / (swapAxes ? ch : cw))
-        let uvOffY = Float(-((swapAxes ? dw : dh) - (swapAxes ? cw : ch)) / 2 / (swapAxes ? cw : ch))
-
-        var params = PresentParams(
-            uv: SIMD4(uvScaleX, uvScaleY, uvOffX, uvOffY),
-            deband: SIMD4(16 / Float(max(1, rgb.width)), 16 / Float(max(1, rgb.height)), threshold, 1.0 / 255.0),
-            edr: SIMD4(peak, 0.5, frameSeed, edrDrawable ? 1 : 0),
-            ambient: SIMD4(ambientSource != nil ? 1 : 0, 0.75, 0.3, 1.15),
-            sharpen: SIMD4(lobe, Float(max(0, min(0.10, config.overscanPercent / 100.0))), Float(rotatedQuarter), 0),
-            extras: SIMD4(Float(config.lutIntensity), config.splitScreenEnabled ? 1 : 0, Float(config.splitScreenPosition), lutTexture != nil ? 1 : 0)
-        )
+        var params = makePresentParams(layout: layout, rgbWidth: rgb.width, rgbHeight: rgb.height,
+                                       config: config, peak: peak, edrDrawable: edrDrawable,
+                                       ambientActive: ambientSource != nil,
+                                       skipRCAS: metalFXActive && !preUpscaled && config.upscaler == .nvidiaNIS)
 
         let rawSource = rawTexture ?? rgb
 
@@ -889,7 +980,111 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     // MARK: MetalFX Spatial & Ambient
 
-    private func upscale(_ input: MTLTexture, to w: Int, _ h: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
+    private struct FSR1EASUParams {
+        var con0: SIMD4<Float>
+    }
+
+    private struct NISParams {
+        var kDetectRatio: Float
+        var kDetectThres: Float
+        var kMinContrastRatio: Float
+        var kRatioNorm: Float
+
+        var kContrastBoost: Float
+        var kEps: Float
+        var kSharpStartY: Float
+        var kSharpScaleY: Float
+
+        var kSharpStrengthMin: Float
+        var kSharpStrengthScale: Float
+        var kSharpLimitMin: Float
+        var kSharpLimitScale: Float
+
+        var kScaleX: Float
+        var kScaleY: Float
+        var kSrcNormX: Float
+        var kSrcNormY: Float
+
+        var inW: Int32
+        var inH: Int32
+        var outW: Int32
+        var outH: Int32
+
+        init(inW: Int, inH: Int, outW: Int, outH: Int, sharpness: Int) {
+            let clamped = Float(min(max(sharpness, 0), 10)) / 10.0
+            let slider = clamped - 0.5
+            let maxScale: Float = slider >= 0 ? 1.25 : 1.75
+            let minScale: Float = slider >= 0 ? 1.25 : 1.0
+            let limitScale: Float = slider >= 0 ? 1.25 : 1.0
+
+            kDetectRatio = 2 * 1127.0 / 1024.0
+            kDetectThres = 64.0 / 1024.0
+            kMinContrastRatio = 2.0
+            let maxContrastRatio: Float = 10.0
+            kRatioNorm = 1.0 / (maxContrastRatio - kMinContrastRatio)
+            kContrastBoost = 1.0
+            kEps = 1.0 / 255.0
+
+            let sharpStartY: Float = 0.45
+            let sharpEndY: Float = 0.9
+            kSharpStartY = sharpStartY
+            kSharpScaleY = 1.0 / (sharpEndY - sharpStartY)
+
+            if sharpness <= 0 {
+                kSharpStrengthMin = 0
+                kSharpStrengthScale = 0
+                kSharpLimitMin = 0.1
+                kSharpLimitScale = 0
+            } else {
+                let strengthMin = max(0.0, 0.4 + slider * minScale * 1.2)
+                let strengthMax = 1.6 + slider * maxScale * 1.8
+                let limitMin = max(0.1, 0.14 + slider * limitScale * 0.32)
+                let limitMax = 0.5 + slider * limitScale * 0.6
+                kSharpStrengthMin = strengthMin
+                kSharpStrengthScale = strengthMax - strengthMin
+                kSharpLimitMin = limitMin
+                kSharpLimitScale = limitMax - limitMin
+            }
+
+            kScaleX = Float(inW) / Float(max(1, outW))
+            kScaleY = Float(inH) / Float(max(1, outH))
+            kSrcNormX = 1.0 / Float(max(1, inW))
+            kSrcNormY = 1.0 / Float(max(1, inH))
+            self.inW = Int32(inW)
+            self.inH = Int32(inH)
+            self.outW = Int32(outW)
+            self.outH = Int32(outH)
+        }
+    }
+
+    private func ensureComputeUpscaledTexture(_ w: Int, _ h: Int, inW: Int, inH: Int, tag: String) -> MTLTexture? {
+        if computeUpscaledTexture?.width != w || computeUpscaledTexture?.height != h {
+            let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.intermediateFormat, width: w, height: h, mipmapped: false)
+            td.usage = [.shaderRead, .shaderWrite]
+            td.storageMode = .private
+            computeUpscaledTexture = device.makeTexture(descriptor: td)
+            log("Render", "\(tag) \(inW)×\(inH) → \(w)×\(h)")
+        }
+        return computeUpscaledTexture
+    }
+
+    private struct TemporalFlowParams {
+        var searchRadius: Int32
+        var hasPrior: Int32
+        var zeroBias: Float
+        var pad: Float = 0
+    }
+
+    private func upscale(_ input: MTLTexture, to w: Int, _ h: Int, mode: UpscalerMode, sharpness: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
+        if mode == .fsr1 {
+            return upscaleFSR1(input, to: w, h, cmd)
+        }
+        if mode == .nvidiaNIS {
+            return upscaleNIS(input, to: w, h, sharpness: sharpness, cmd)
+        }
+        if mode == .metalFXTemporal {
+            return upscaleTemporal(input, to: w, h, cmd)
+        }
         #if canImport(MetalFX)
         let key = (input.width, input.height, w, h)
         if scaler == nil || scalerKey != key {
@@ -918,6 +1113,246 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         #else
         return nil
         #endif
+    }
+
+    private func dispatchCompute2D(_ enc: MTLComputeCommandEncoder, pso: MTLComputePipelineState, width w: Int, height h: Int) {
+        let tw = min(16, pso.threadExecutionWidth)
+        let th = max(1, min(16, pso.maxTotalThreadsPerThreadgroup / tw))
+        enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
+    }
+
+    private func upscaleTemporal(_ input: MTLTexture, to w: Int, _ h: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
+        #if canImport(MetalFX)
+        let inW = input.width, inH = input.height
+        let key = (inW, inH, w, h)
+        if temporalScaler == nil || temporalKey != key {
+            let d = MTLFXTemporalScalerDescriptor()
+            d.inputWidth = inW; d.inputHeight = inH
+            d.outputWidth = w; d.outputHeight = h
+            d.colorTextureFormat = input.pixelFormat
+            d.depthTextureFormat = .r16Float
+            d.motionTextureFormat = .rg16Float
+            d.outputTextureFormat = Self.intermediateFormat
+            d.isAutoExposureEnabled = true
+            d.requiresSynchronousInitialization = true
+            guard MTLFXTemporalScalerDescriptor.supportsDevice(device), let s = d.makeTemporalScaler(device: device) else {
+                return nil
+            }
+            func makeTex(_ fmt: MTLPixelFormat, _ tw: Int, _ th: Int, usage: MTLTextureUsage) -> MTLTexture? {
+                let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: max(1, tw), height: max(1, th), mipmapped: false)
+                td.usage = usage
+                td.storageMode = .private
+                return device.makeTexture(descriptor: td)
+            }
+            temporalOutputTexture = makeTex(Self.intermediateFormat, w, h, usage: s.outputTextureUsage.union(.shaderRead))
+            temporalDepthTexture = makeTex(.r16Float, inW, inH, usage: s.depthTextureUsage.union([.shaderRead, .shaderWrite]))
+            temporalMotionTexture = makeTex(.rg16Float, inW, inH, usage: s.motionTextureUsage.union([.shaderRead, .shaderWrite]))
+
+            let dims = [
+                (max(8, inW), max(8, inH)),
+                (max(8, inW / 2), max(8, inH / 2)),
+                (max(8, inW / 4), max(8, inH / 4)),
+                (max(8, inW / 8), max(8, inH / 8))
+            ]
+            temporalCurrPyr = dims.compactMap { makeTex(.r16Float, $0.0, $0.1, usage: [.shaderRead, .shaderWrite]) }
+            temporalPrevPyr = dims.compactMap { makeTex(.r16Float, $0.0, $0.1, usage: [.shaderRead, .shaderWrite]) }
+            temporalFlowPyr = dims.dropFirst().compactMap { makeTex(.rg16Float, $0.0, $0.1, usage: [.shaderRead, .shaderWrite]) }
+            temporalScaler = s
+            temporalKey = key
+            temporalDepthPrimed = false
+            temporalNeedsReset = true
+            log("Render", "MetalFX Temporal \(inW)×\(inH) → \(w)×\(h) (GPU Optical Flow)")
+        }
+        guard let s = temporalScaler,
+              let out = temporalOutputTexture,
+              let depthTex = temporalDepthTexture,
+              let motionTex = temporalMotionTexture,
+              temporalCurrPyr.count == 4, temporalPrevPyr.count == 4, temporalFlowPyr.count == 3 else {
+            return nil
+        }
+
+        if let enc = cmd.makeComputeCommandEncoder() {
+            if !temporalDepthPrimed {
+                enc.setComputePipelineState(depthFillPipeline)
+                enc.setTexture(depthTex, index: 0)
+                dispatchCompute2D(enc, pso: depthFillPipeline, width: depthTex.width, height: depthTex.height)
+                temporalDepthPrimed = true
+            }
+
+            // Build current 4-level luma pyramid (reuse previous frame's swapped pyramid)
+            enc.setComputePipelineState(flowLumaPipeline)
+            enc.setTexture(input, index: 0)
+            enc.setTexture(temporalCurrPyr[0], index: 1)
+            dispatchCompute2D(enc, pso: flowLumaPipeline, width: temporalCurrPyr[0].width, height: temporalCurrPyr[0].height)
+
+            enc.setComputePipelineState(flowDownPipeline)
+            for i in 1..<temporalCurrPyr.count {
+                enc.setTexture(temporalCurrPyr[i - 1], index: 0)
+                enc.setTexture(temporalCurrPyr[i], index: 1)
+                dispatchCompute2D(enc, pso: flowDownPipeline, width: temporalCurrPyr[i].width, height: temporalCurrPyr[i].height)
+            }
+
+            // Unidirectional curr -> prev coarse-to-fine block matching (matches MTLFXTemporalScaler's backward flow sign)
+            if !temporalNeedsReset {
+                enc.setComputePipelineState(flowMatchPipeline)
+                for fIdx in stride(from: temporalFlowPyr.count - 1, through: 0, by: -1) {
+                    let pIdx = fIdx + 1
+                    let hasPrior = fIdx < temporalFlowPyr.count - 1
+                    var fp = TemporalFlowParams(
+                        searchRadius: hasPrior ? (fIdx == 0 ? 1 : 2) : 4,
+                        hasPrior: hasPrior ? 1 : 0,
+                        zeroBias: 0.002
+                    )
+                    enc.setTexture(temporalCurrPyr[pIdx], index: 0)
+                    enc.setTexture(temporalPrevPyr[pIdx], index: 1)
+                    enc.setTexture(hasPrior ? temporalFlowPyr[fIdx + 1] : temporalFlowPyr[fIdx], index: 2)
+                    enc.setTexture(temporalFlowPyr[fIdx], index: 3)
+                    enc.setBytes(&fp, length: MemoryLayout<TemporalFlowParams>.stride, index: 0)
+                    dispatchCompute2D(enc, pso: flowMatchPipeline, width: temporalFlowPyr[fIdx].width, height: temporalFlowPyr[fIdx].height)
+                }
+
+                let l1 = temporalFlowPyr[0]
+                var flowScale = SIMD2<Float>(Float(inW) / Float(l1.width), Float(inH) / Float(l1.height))
+                enc.setComputePipelineState(flowSmoothPipeline)
+                enc.setTexture(l1, index: 0)
+                enc.setTexture(temporalCurrPyr[0], index: 1)
+                enc.setTexture(motionTex, index: 2)
+                enc.setBytes(&flowScale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+                dispatchCompute2D(enc, pso: flowSmoothPipeline, width: motionTex.width, height: motionTex.height)
+            }
+            enc.endEncoding()
+        }
+
+        s.colorTexture = input
+        s.depthTexture = depthTex
+        s.motionTexture = motionTex
+        s.outputTexture = out
+        s.inputContentWidth = inW
+        s.inputContentHeight = inH
+        s.motionVectorScaleX = 1.0
+        s.motionVectorScaleY = 1.0
+        s.jitterOffsetX = 0.0
+        s.jitterOffsetY = 0.0
+        s.isDepthReversed = false
+        s.reset = temporalNeedsReset
+        s.encode(commandBuffer: cmd)
+
+        swap(&temporalCurrPyr, &temporalPrevPyr)
+        temporalNeedsReset = false
+        return out
+        #else
+        return nil
+        #endif
+    }
+
+    private func upscaleFSR1(_ input: MTLTexture, to w: Int, _ h: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
+        guard let out = ensureComputeUpscaledTexture(w, h, inW: input.width, inH: input.height, tag: "AMD FSR 1.0 EASU"),
+              let enc = cmd.makeComputeCommandEncoder() else { return nil }
+        let sx = Float(input.width) / Float(max(1, w))
+        let sy = Float(input.height) / Float(max(1, h))
+        var p = FSR1EASUParams(con0: SIMD4(sx, sy, 0.5 * sx - 0.5, 0.5 * sy - 0.5))
+        enc.setComputePipelineState(fsr1Pipeline)
+        enc.setTexture(input, index: 0)
+        enc.setTexture(out, index: 1)
+        enc.setBytes(&p, length: MemoryLayout<FSR1EASUParams>.stride, index: 0)
+        let tg = MTLSize(width: 16, height: 16, depth: 1)
+        let grid = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
+        enc.dispatchThreadgroups(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+        return out
+    }
+
+    private func upscaleNIS(_ input: MTLTexture, to w: Int, _ h: Int, sharpness: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
+        guard let out = ensureComputeUpscaledTexture(w, h, inW: input.width, inH: input.height, tag: "NVIDIA NIS"),
+              let enc = cmd.makeComputeCommandEncoder() else { return nil }
+        var p = NISParams(inW: input.width, inH: input.height, outW: w, outH: h, sharpness: sharpness)
+        enc.setComputePipelineState(nisPipeline)
+        enc.setTexture(input, index: 0)
+        enc.setTexture(out, index: 1)
+        enc.setBytes(&p, length: MemoryLayout<NISParams>.stride, index: 0)
+        let tg = MTLSize(width: 256, height: 1, depth: 1)
+        let grid = MTLSize(width: (w + 31) / 32, height: (h + 23) / 24, depth: 1)
+        enc.dispatchThreadgroups(grid, threadsPerThreadgroup: tg)
+        enc.endEncoding()
+        return out
+    }
+
+    struct OffscreenRenderResult {
+        let pixelBuffer: CVPixelBuffer
+        let gpuMs: Double
+        let metrics: ImageQualityMetrics
+        let label: String
+    }
+
+    /// Renders a single frame synchronously through the exact Metal GPU pipeline (`convert -> upscale -> RCAS/Deband/LUT`)
+    /// into an off-screen `32BGRA` `CVPixelBuffer` for verification and benchmarking.
+    func benchmarkRender(_ pb: CVPixelBuffer, width: Int, height: Int, config: Config, iterations: Int = 5) -> OffscreenRenderResult? {
+        let frames = Array(repeating: pb, count: max(1, iterations) + 1)
+        let results = benchmarkSequence(frames, width: width, height: height, config: config, warmupCount: 1)
+        guard let last = results.last else { return nil }
+        let tail = results.dropFirst()
+        let avgMs = tail.isEmpty ? last.gpuMs : tail.map(\.gpuMs).reduce(0, +) / Double(tail.count)
+        return OffscreenRenderResult(pixelBuffer: last.pixelBuffer, gpuMs: avgMs, metrics: last.metrics, label: last.label)
+    }
+
+    /// Renders a sequential list of moving video frames through the exact Metal GPU pipeline (accumulating temporal history when enabled)
+    /// and returns per-frame outputs + GPU timings (excluding the first `warmupCount` frames from `gpuMs` metrics).
+    func benchmarkSequence(_ frames: [CVPixelBuffer], width: Int, height: Int, config: Config, warmupCount: Int = 1) -> [OffscreenRenderResult] {
+        renderLock.lock(); defer { renderLock.unlock() }
+        guard width > 0, height > 0, let first = frames.first else { return [] }
+
+        let lutKey = (config.lutPreset, config.customLUTPath)
+        if lastLUTKey == nil || lastLUTKey! != lutKey {
+            lastLUTKey = lutKey
+            lutTexture = CubeLUT.loadTexture(preset: config.lutPreset, customPath: config.customLUTPath, device: device)
+        }
+
+        if config.upscaler == .metalFXTemporal { temporalNeedsReset = true }
+        let rawW = CVPixelBufferGetWidth(first), rawH = CVPixelBufferGetHeight(first)
+        let layout = Self.computeLayout(rawW: rawW, rawH: rawH, drawableW: width, drawableH: height, config: config)
+
+        var benchPool: CVPixelBufferPool?
+        var benchPoolSize = (0, 0)
+        var results: [OffscreenRenderResult] = []
+        results.reserveCapacity(frames.count)
+
+        for (idx, pb) in frames.enumerated() {
+            guard let outPB = makeOffscreenPixelBuffer(pool: &benchPool, poolSize: &benchPoolSize, minCount: 2, width: width, height: height),
+                  let cmd = commandQueue.makeCommandBuffer() else { return results }
+            let vtActive = convert(pb, ptsNs: Int64(idx) * 16_666_667, cmd: cmd,
+                                   targetWidth: layout.targetW, targetHeight: layout.targetH,
+                                   upscaler: config.upscaler, chromaUpsampling: config.chromaUpsampling,
+                                   videoRange: config.videoRange, keepRaw: config.splitScreenEnabled)
+            guard let rgb = rgbTexture else { return results }
+            var source: MTLTexture = rgb
+            var upActive = false
+            if config.upscaler != .off, layout.targetW >= rgb.width, layout.targetH >= rgb.height,
+               layout.targetW * layout.targetH > rgb.width * rgb.height, layout.targetW <= 16384, layout.targetH <= 16384,
+               let up = upscale(rgb, to: layout.targetW, layout.targetH, mode: config.upscaler, sharpness: config.sharpness, cmd) {
+                source = up
+                upActive = true
+            }
+
+            let params = makePresentParams(layout: layout, rgbWidth: rgb.width, rgbHeight: rgb.height,
+                                           config: config, peak: 1, edrDrawable: false, ambientActive: false,
+                                           skipRCAS: upActive && config.upscaler == .nvidiaNIS)
+            guard encodeOffscreenPresent(into: outPB, source: source, ambientSource: nil,
+                                         rawSource: rawTexture ?? rgb, params: params, cmd: cmd) != nil else {
+                return results
+            }
+            cmd.commit()
+            cmd.waitUntilCompleted()
+
+            let gpuMs = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+            let label = makeStatusLabel(rawW: rawW, rawH: rawH, outW: source.width, outH: source.height,
+                                        preUpscaled: false, upscaleActive: upActive, vtActive: vtActive,
+                                        config: config, edrDrawable: false, peak: 1)
+            let metrics = (idx >= max(0, warmupCount) || idx == frames.count - 1)
+                ? DiagnosticsRecorder.analyzeQuality(pixelBuffer: outPB, step: 1)
+                : ImageQualityMetrics(sharpness: 0, contrastStd: 0, saturationMean: 0, lumaMean: 0, lumaMin: 0, lumaMax: 0, below16Pct: 0, above235Pct: 0)
+            results.append(OffscreenRenderResult(pixelBuffer: outPB, gpuMs: gpuMs, metrics: metrics, label: label))
+        }
+        return results
     }
 
     private func updateAmbient(from rgb: MTLTexture, cmd: MTLCommandBuffer, at now: CFTimeInterval) {
