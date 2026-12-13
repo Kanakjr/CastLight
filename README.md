@@ -1,0 +1,163 @@
+<div align="center">
+
+# CastLight
+
+### Native macOS HDMI capture viewer with MetalFX spatial upscaling, FidelityFX RCAS sharpening, and 2× ML / Optical-Flow frame generation for Apple Silicon.
+
+Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via a USB 3.0 UVC capture card — zero Electron, zero OBS overhead, pure Swift + Metal.
+
+![Platform: macOS 15+](https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey.svg)
+![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
+![MetalFX & VideoToolbox](https://img.shields.io/badge/GPU-MetalFX%20%2B%20VideoToolbox-2ee68d.svg)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Blog Story](https://img.shields.io/badge/blog-Read%20the%20build%20story-FFD700.svg)](https://kanakjr.in/blog/castlight-xbox-series-s-mac)
+
+<br>
+
+![CastLight Lobby showing UGREEN 15389 at 1920x1080 60fps, one-click presets, and the Game Motion Simulator](.github/images/lobby.png)
+
+</div>
+
+---
+
+## Why CastLight
+
+I started out playing Xbox over Wi-Fi using [iGreenLight](https://github.com/andreencar/iGreenLight). The native MetalFX pipeline looked way better than a browser tab, but wireless compression and Wi-Fi jitter still bottlenecked image fidelity and responsiveness. Switching to a wired USB 3.0 HDMI capture card (`UGREEN 15389`, 5 Gbps) gave me an uncompressed `1920×1080` `yuvs` (4:2:2) signal straight into the Mac — and **CastLight** builds a low-latency Metal display pipeline directly on top of it:
+
+- Upscale `1080p` console output to a `1440p` / `4K` Mac display in **`~2.5 ms` GPU time** using **MetalFX Spatial** + **FidelityFX RCAS**
+- Keep capture-to-display latency down (`framebufferOnly = true`, `maximumDrawableCount = 2`, draw-on-arrival, `.latencyCritical` App Nap opt-out)
+- Detect repeated console frames (`30 fps` Quality Mode games carried inside a `60 Hz` HDMI link) and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
+- Inspect **Raw Input vs. CastLight Enhanced** live with an interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
+
+---
+
+## Before vs. After (Xbox Series S → Mac 1440p)
+
+<div align="center">
+
+![Interactive Before / After Split-Screen comparing Raw 1080p Input vs CastLight MetalFX + RCAS at 2560x1440](.github/images/split-comparison.jpg)
+
+*Live interactive split-screen (`⌘\`): unprocessed `1920×1080` HDMI capture on the left vs. `MetalFX Spatial 1920×1080→2560×1440 + RCAS + Deband` on the right.*
+
+<br>
+
+![Side-by-side detail crop comparing 1080p raw capture to MetalFX 1440p + RCAS](.github/images/before-vs-after-detail.jpg)
+
+*Frame-exact detail crop captured via CastLight's Diagnostics Recorder (`×2.01` measured sharpness gain while keeping contrast `×1.01` and saturation `×1.00` neutral).*
+
+</div>
+
+---
+
+## Render & Audio Pipeline
+
+```
+HDMI Console (Xbox Series S / PS5 / Switch)
+   │  USB 3.0 UVC (1920×1080 yuvs / 420v @ 60 Hz, post-start CMIO rate lock)
+   ▼
+UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
+   ├──▶ Video ──▶ FrameGenerator (Off for min lag │ or 30-in-60 Repeat Detector + Apple ML / GPU Flow)
+   │                   │
+   │                   ▼
+   │               MetalVideoRenderer (`CVMetalTextureCache`, zero CPU readback)
+   │                   ├─ Luma-guided 4:2:2 YUY2 / 4:2:0 NV12 → 10-bit `rgb10a2Unorm`
+   │                   ├─ Optional VideoToolbox ML Super-Resolution (≤1280px sources)
+   │                   ├─ MetalFX Spatial Scaler (`MTLFXSpatialScaler`, perceptual mode)
+   │                   ├─ FidelityFX RCAS + 8-bit Gradient Debanding + 3D `.cube` LUT + EDR
+   │                   └─ Direct scanout (`framebufferOnly = true`, `maximumDrawableCount = 2`)
+   │
+   └──▶ Audio ──▶ CaptureAudioEngine (48 kHz Float32 ring buffer → CoreAudio DefaultOutput)
+                       └─ Auto-follows AirPods/speakers + 0–250 ms lip-sync delay slider
+```
+
+---
+
+## Key Features
+
+### Picture & Upscaling
+- **Zero-copy UVC capture** supporting `4:2:2` uncompressed (`yuvs` / `2vuy`), `4:2:0` (`420v` / `420f` / 10-bit `x420`), and `BGRA`.
+- **macOS 60 fps hardware rate lock**: re-applies `activeFormat` and `activeVideoMinFrameDuration` inside `commitConfiguration()`, immediately after `session.startRunning()`, and `0.25s` later so macOS CMIO does not revert UVC cards back to 20/30 fps defaults.
+- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **MetalFX Spatial**, **FidelityFX RCAS (0–10)**, and **Debanding**.
+- **Built-in 3D `.cube` LUTs** (*Vice Warmth*, *Filmic S-Curve*, *Vivid Pop*, *Deep Blacks*) plus custom `.cube` file loading, rotation (`0°`/`90°`/`180°`/`270°`), overscan crop, ambient letterbox glow, and optional HDR/EDR expansion.
+
+### Low Latency & 2× Frame Generation
+- **Draw-on-arrival scanout** with `framebufferOnly = true`, `maximumDrawableCount = 2`, and `ProcessInfo.beginActivity([.userInteractive, .latencyCritical])` to prevent App Nap throttling.
+- **2× Frame Generation (`⌘G`)**:
+  - **Smart 30-in-60 Repeat Detection**: computes a fast `160×90` luma signature to distinguish 30 fps console games over 60 Hz HDMI links from true 60 fps titles (automatically bypassing in `.thirtyFPSOnly` mode).
+  - **Apple ML (`VTLowLatencyFrameInterpolation`)**: Neural Engine interpolation at `≤1080p` on macOS 26+.
+  - **GPU Pyramidal Optical Flow (`OpticalFlowEngine`)**: 4-level Metal compute bidirectional occlusion-aware synthesis for `1440p` or high-FPS modes.
+  - **Decoupled `releaseQueue`**: releases delayed real frames at half-interval (`interval / 2`) independently of ML inference completion so frames stay evenly paced instead of bunching in `pending`.
+
+### Controls, Simulation & Diagnostics
+
+<div align="center">
+
+![Live Picture & Audio Settings Drawer](.github/images/settings-drawer.jpg)
+
+</div>
+
+- **No-Hardware Testing**: Built-in **Game Motion Simulator** (`1080p60 30-in-60`, `1440p30`, `1080p60`, `720p30`) and **Video File Loop (`.mp4` / `.mov`)** feeding the identical GPU pipeline.
+- **Diagnostics Recorder (`~/Library/Application Support/CastLight/sessions/`)**: Keeps the latest 10 sessions, writing `metrics.jsonl` every 2s (FPS, GPU ms, capture-to-display latency avg/p95, dropped frames), `summary.json`, and automatic/manual Before vs. After PNG pairs with sharpness, contrast, and saturation analysis.
+- **Screenshots (`⌘S`) & Recordings (`⌘R`)**: Off-screen PNG screenshots to `~/Pictures/CastLight/` and hardware HEVC / H.264 / Apple ProRes 422 recordings to `~/Movies/CastLight/`.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `⌘\` | Toggle Before / After Split-Screen |
+| `⌘G` | Toggle 2× Frame Generation (`Off` ↔ `Auto`) |
+| `⌘S` | Save processed PNG screenshot |
+| `⌘⇧S` | Capture matched Before/After PNG pair + metrics |
+| `⌘R` | Start / Stop recording (`HEVC` / `H.264` / `ProRes 422`) |
+| `⌘M` | Mute / Unmute USB capture audio |
+| `⌘I` | Toggle live Stats HUD |
+| `⌘O` | Open Live Picture & Audio drawer |
+| `⌃⌘F` | Toggle Full Screen |
+| `Esc` | Stop session and close viewer |
+
+---
+
+## Requirements, Build & Install
+
+- **macOS 15.0+** (Apple Silicon recommended; `VTLowLatencyFrameInterpolation` & `VTLowLatencySuperResolutionScaler` require macOS 26+)
+- **Xcode 16+ / 26+** and [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+
+### Install directly to `/Applications/CastLight.app`
+
+```bash
+git clone https://github.com/Kanakjr/CastLight.git
+cd CastLight
+./scripts/install.sh
+```
+
+`./scripts/install.sh` generates the Xcode project from `project.yml`, builds the `Release` configuration, installs `/Applications/CastLight.app` (keeping Camera & Microphone TCC permissions anchored to a stable app path), and registers it with LaunchServices.
+
+### Manual Build & Unit Tests
+
+```bash
+xcodegen generate
+xcodebuild -project CastLight.xcodeproj -scheme CastLight -configuration Debug -derivedDataPath build build
+xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build
+```
+
+Test suites (`15` tests across `6` suites): `AudioRingBufferTests`, `CubeLUTTests`, `DiagnosticsTests`, `FrameGeneratorTests`, `OpticalFlowTests`, and `RenderPipelineTests`.
+
+---
+
+## Hardware Tested
+
+- **Console:** Xbox Series S (`1080p` @ `60 Hz` HDMI output; `30 fps` Quality Mode games)
+- **Capture Card:** UGREEN 15389 (`MACROSILICON`, USB 3.0 `5 Gbps`, `yuvs` / `420v`)
+- **Mac:** Apple M4, 24 GB unified memory, macOS `26+` / BenQ GW2790QT (`2560×1440`, `75 Hz`)
+
+---
+
+## Acknowledgments
+
+Architecture and the 10-bit Metal / MetalFX / VideoToolbox picture pipeline were directly inspired by [**iGreenLight**](https://github.com/andreencar/iGreenLight) (`AVCaptureSession` HDMI/UVC adaptation for wired consoles).
+
+## License
+
+[MIT](LICENSE)
