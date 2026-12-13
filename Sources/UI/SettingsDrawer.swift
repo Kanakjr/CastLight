@@ -32,6 +32,45 @@ struct SettingsDrawer: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         section("Upscaling & Clarity") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Quick Live Presets")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(CastTheme.secondaryText)
+                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                                    ForEach(UpscaleQuickPreset.allCases) { preset in
+                                        let active = settings.matches(preset)
+                                        Button {
+                                            settings.applyUpscalePreset(preset)
+                                        } label: {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(preset.title)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(active ? .white : .primary)
+                                                    .lineLimit(1)
+                                                Text(preset.subtitle)
+                                                    .font(.caption2)
+                                                    .foregroundStyle(active ? Color.white.opacity(0.85) : CastTheme.secondaryText)
+                                                    .lineLimit(1)
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .fill(active ? CastTheme.accent.opacity(0.24) : Color.white.opacity(0.05))
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .stroke(active ? CastTheme.accent : Color.white.opacity(0.10), lineWidth: 1)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+
+                            Divider().opacity(0.15)
+
                             Picker("Upscaler", selection: $settings.upscaler) {
                                 ForEach(UpscalerMode.allCases) { m in Text(m.label).tag(m) }
                             }

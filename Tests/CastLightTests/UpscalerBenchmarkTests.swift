@@ -43,9 +43,7 @@ struct UpscalerBenchmarkTests {
             ("06_fsr1_rcas9", .fsr1, 9, true),
             ("07_nis_sharp0", .nvidiaNIS, 0, false),
             ("08_nis_sharp5", .nvidiaNIS, 5, true),
-            ("09_nis_sharp8", .nvidiaNIS, 8, true),
-            ("10_temporal_rcas0", .metalFXTemporal, 0, false),
-            ("11_temporal_rcas5", .metalFXTemporal, 5, true)
+            ("09_nis_sharp8", .nvidiaNIS, 8, true)
         ]
 
         let filter = ProcessInfo.processInfo.environment["CASTLIGHT_BENCH_ONLY"] ?? "all"
@@ -99,9 +97,7 @@ struct UpscalerBenchmarkTests {
                 ("02_metalfx_spatial_rcas0", .metalFXSpatial, 0, false),
                 ("03_metalfx_spatial_rcas5", .metalFXSpatial, 5, true),
                 ("04_fsr1_rcas9", .fsr1, 9, true),
-                ("05_nis_sharp5", .nvidiaNIS, 5, true),
-                ("06_metalfx_temporal_rcas0", .metalFXTemporal, 0, false),
-                ("07_metalfx_temporal_rcas5", .metalFXTemporal, 5, true)
+                ("05_nis_sharp5", .nvidiaNIS, 5, true)
             ]
             for p in seqProfiles {
                 var cfg = MetalVideoRenderer.Config()

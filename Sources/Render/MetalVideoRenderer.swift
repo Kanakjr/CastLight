@@ -42,11 +42,6 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private var ambientPipeline: MTLRenderPipelineState!
     private var fsr1Pipeline: MTLComputePipelineState!
     private var nisPipeline: MTLComputePipelineState!
-    private var flowLumaPipeline: MTLComputePipelineState!
-    private var flowDownPipeline: MTLComputePipelineState!
-    private var flowMatchPipeline: MTLComputePipelineState!
-    private var flowSmoothPipeline: MTLComputePipelineState!
-    private var depthFillPipeline: MTLComputePipelineState!
 
     struct Config: Equatable {
         var scaling: ScalingMode = .fit
@@ -156,18 +151,8 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private var computeUpscaledTexture: MTLTexture?
     #if canImport(MetalFX)
     private var scaler: MTLFXSpatialScaler?
-    private var temporalScaler: MTLFXTemporalScaler?
     #endif
     private var scalerKey: (Int, Int, Int, Int) = (0, 0, 0, 0)
-    private var temporalKey: (Int, Int, Int, Int) = (0, 0, 0, 0)
-    private var temporalOutputTexture: MTLTexture?
-    private var temporalDepthTexture: MTLTexture?
-    private var temporalMotionTexture: MTLTexture?
-    private var temporalPrevPyr: [MTLTexture] = []
-    private var temporalCurrPyr: [MTLTexture] = []
-    private var temporalFlowPyr: [MTLTexture] = []
-    private var temporalDepthPrimed = false
-    private var temporalNeedsReset = true
     private var ambientMips: MTLTexture?
     private var ambientTexture: MTLTexture?
     private var ambientPrimed = false
@@ -246,21 +231,11 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         downsamplePipeline = try pipeline("downsample_fragment", .bgra8Unorm)
         ambientPipeline = try pipeline("ambient_fragment", .rgba16Float, blend: true)
         guard let fsrFn = lib.makeFunction(name: "fsr1_easu"),
-              let nisFn = lib.makeFunction(name: "nvidia_nis_scaler"),
-              let lumaFn = lib.makeFunction(name: "rgb_to_luma"),
-              let downFn = lib.makeFunction(name: "luma_downsample_2x"),
-              let matchFn = lib.makeFunction(name: "optical_flow_match"),
-              let smoothFn = lib.makeFunction(name: "optical_flow_smooth_upscale"),
-              let depthFn = lib.makeFunction(name: "fill_uniform_depth") else {
-            throw SetupError(errorDescription: "Missing compute kernels in Shaders.metal.")
+              let nisFn = lib.makeFunction(name: "nvidia_nis_scaler") else {
+            throw SetupError(errorDescription: "Missing compute upscaler kernels in Shaders.metal.")
         }
         fsr1Pipeline = try device.makeComputePipelineState(function: fsrFn)
         nisPipeline = try device.makeComputePipelineState(function: nisFn)
-        flowLumaPipeline = try device.makeComputePipelineState(function: lumaFn)
-        flowDownPipeline = try device.makeComputePipelineState(function: downFn)
-        flowMatchPipeline = try device.makeComputePipelineState(function: matchFn)
-        flowSmoothPipeline = try device.makeComputePipelineState(function: smoothFn)
-        depthFillPipeline = try device.makeComputePipelineState(function: depthFn)
         dummyLUTTexture = Self.makeDummy3DTexture(device: device)
     }
 
@@ -553,7 +528,6 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                 switch config.upscaler {
                 case .fsr1: tag = "FSR 1.0"
                 case .nvidiaNIS: tag = "NVIDIA NIS"
-                case .metalFXTemporal: tag = "MetalFX Temporal"
                 default: tag = "MetalFX"
                 }
             }
@@ -603,7 +577,6 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
         if config.upscaler != lastUpscaler {
             if lastUpscaler == .videoToolboxPlusMetalFX, #available(macOS 26.0, *) { vtsr?.reset() }
-            if config.upscaler == .metalFXTemporal { temporalNeedsReset = true }
             lastUpscaler = config.upscaler
         }
 
@@ -670,10 +643,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         var source: MTLTexture = rgb
         if !preUpscaled, config.upscaler != .off, layout.targetW >= rgb.width, layout.targetH >= rgb.height,
            layout.targetW * layout.targetH > rgb.width * rgb.height, layout.targetW <= 16384, layout.targetH <= 16384 {
-            if config.upscaler == .metalFXTemporal && item == nil, let cachedTemporal = temporalOutputTexture,
-               cachedTemporal.width == layout.targetW, cachedTemporal.height == layout.targetH {
-                source = cachedTemporal; metalFXActive = true
-            } else if let up = upscale(rgb, to: layout.targetW, layout.targetH, mode: config.upscaler, sharpness: config.sharpness, cmd) {
+            if let up = upscale(rgb, to: layout.targetW, layout.targetH, mode: config.upscaler, sharpness: config.sharpness, cmd) {
                 source = up; metalFXActive = true
             } else { metalFXActive = false }
         } else {
@@ -1068,22 +1038,12 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         return computeUpscaledTexture
     }
 
-    private struct TemporalFlowParams {
-        var searchRadius: Int32
-        var hasPrior: Int32
-        var zeroBias: Float
-        var pad: Float = 0
-    }
-
     private func upscale(_ input: MTLTexture, to w: Int, _ h: Int, mode: UpscalerMode, sharpness: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
         if mode == .fsr1 {
             return upscaleFSR1(input, to: w, h, cmd)
         }
         if mode == .nvidiaNIS {
             return upscaleNIS(input, to: w, h, sharpness: sharpness, cmd)
-        }
-        if mode == .metalFXTemporal {
-            return upscaleTemporal(input, to: w, h, cmd)
         }
         #if canImport(MetalFX)
         let key = (input.width, input.height, w, h)
@@ -1109,136 +1069,6 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         s.colorTexture = input
         s.outputTexture = out
         s.encode(commandBuffer: cmd)
-        return out
-        #else
-        return nil
-        #endif
-    }
-
-    private func dispatchCompute2D(_ enc: MTLComputeCommandEncoder, pso: MTLComputePipelineState, width w: Int, height h: Int) {
-        let tw = min(16, pso.threadExecutionWidth)
-        let th = max(1, min(16, pso.maxTotalThreadsPerThreadgroup / tw))
-        enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: MTLSize(width: tw, height: th, depth: 1))
-    }
-
-    private func upscaleTemporal(_ input: MTLTexture, to w: Int, _ h: Int, _ cmd: MTLCommandBuffer) -> MTLTexture? {
-        #if canImport(MetalFX)
-        let inW = input.width, inH = input.height
-        let key = (inW, inH, w, h)
-        if temporalScaler == nil || temporalKey != key {
-            let d = MTLFXTemporalScalerDescriptor()
-            d.inputWidth = inW; d.inputHeight = inH
-            d.outputWidth = w; d.outputHeight = h
-            d.colorTextureFormat = input.pixelFormat
-            d.depthTextureFormat = .r16Float
-            d.motionTextureFormat = .rg16Float
-            d.outputTextureFormat = Self.intermediateFormat
-            d.isAutoExposureEnabled = true
-            d.requiresSynchronousInitialization = true
-            guard MTLFXTemporalScalerDescriptor.supportsDevice(device), let s = d.makeTemporalScaler(device: device) else {
-                return nil
-            }
-            func makeTex(_ fmt: MTLPixelFormat, _ tw: Int, _ th: Int, usage: MTLTextureUsage) -> MTLTexture? {
-                let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: max(1, tw), height: max(1, th), mipmapped: false)
-                td.usage = usage
-                td.storageMode = .private
-                return device.makeTexture(descriptor: td)
-            }
-            temporalOutputTexture = makeTex(Self.intermediateFormat, w, h, usage: s.outputTextureUsage.union(.shaderRead))
-            temporalDepthTexture = makeTex(.r16Float, inW, inH, usage: s.depthTextureUsage.union([.shaderRead, .shaderWrite]))
-            temporalMotionTexture = makeTex(.rg16Float, inW, inH, usage: s.motionTextureUsage.union([.shaderRead, .shaderWrite]))
-
-            let dims = [
-                (max(8, inW), max(8, inH)),
-                (max(8, inW / 2), max(8, inH / 2)),
-                (max(8, inW / 4), max(8, inH / 4)),
-                (max(8, inW / 8), max(8, inH / 8))
-            ]
-            temporalCurrPyr = dims.compactMap { makeTex(.r16Float, $0.0, $0.1, usage: [.shaderRead, .shaderWrite]) }
-            temporalPrevPyr = dims.compactMap { makeTex(.r16Float, $0.0, $0.1, usage: [.shaderRead, .shaderWrite]) }
-            temporalFlowPyr = dims.dropFirst().compactMap { makeTex(.rg16Float, $0.0, $0.1, usage: [.shaderRead, .shaderWrite]) }
-            temporalScaler = s
-            temporalKey = key
-            temporalDepthPrimed = false
-            temporalNeedsReset = true
-            log("Render", "MetalFX Temporal \(inW)×\(inH) → \(w)×\(h) (GPU Optical Flow)")
-        }
-        guard let s = temporalScaler,
-              let out = temporalOutputTexture,
-              let depthTex = temporalDepthTexture,
-              let motionTex = temporalMotionTexture,
-              temporalCurrPyr.count == 4, temporalPrevPyr.count == 4, temporalFlowPyr.count == 3 else {
-            return nil
-        }
-
-        if let enc = cmd.makeComputeCommandEncoder() {
-            if !temporalDepthPrimed {
-                enc.setComputePipelineState(depthFillPipeline)
-                enc.setTexture(depthTex, index: 0)
-                dispatchCompute2D(enc, pso: depthFillPipeline, width: depthTex.width, height: depthTex.height)
-                temporalDepthPrimed = true
-            }
-
-            // Build current 4-level luma pyramid (reuse previous frame's swapped pyramid)
-            enc.setComputePipelineState(flowLumaPipeline)
-            enc.setTexture(input, index: 0)
-            enc.setTexture(temporalCurrPyr[0], index: 1)
-            dispatchCompute2D(enc, pso: flowLumaPipeline, width: temporalCurrPyr[0].width, height: temporalCurrPyr[0].height)
-
-            enc.setComputePipelineState(flowDownPipeline)
-            for i in 1..<temporalCurrPyr.count {
-                enc.setTexture(temporalCurrPyr[i - 1], index: 0)
-                enc.setTexture(temporalCurrPyr[i], index: 1)
-                dispatchCompute2D(enc, pso: flowDownPipeline, width: temporalCurrPyr[i].width, height: temporalCurrPyr[i].height)
-            }
-
-            // Unidirectional curr -> prev coarse-to-fine block matching (matches MTLFXTemporalScaler's backward flow sign)
-            if !temporalNeedsReset {
-                enc.setComputePipelineState(flowMatchPipeline)
-                for fIdx in stride(from: temporalFlowPyr.count - 1, through: 0, by: -1) {
-                    let pIdx = fIdx + 1
-                    let hasPrior = fIdx < temporalFlowPyr.count - 1
-                    var fp = TemporalFlowParams(
-                        searchRadius: hasPrior ? (fIdx == 0 ? 1 : 2) : 4,
-                        hasPrior: hasPrior ? 1 : 0,
-                        zeroBias: 0.002
-                    )
-                    enc.setTexture(temporalCurrPyr[pIdx], index: 0)
-                    enc.setTexture(temporalPrevPyr[pIdx], index: 1)
-                    enc.setTexture(hasPrior ? temporalFlowPyr[fIdx + 1] : temporalFlowPyr[fIdx], index: 2)
-                    enc.setTexture(temporalFlowPyr[fIdx], index: 3)
-                    enc.setBytes(&fp, length: MemoryLayout<TemporalFlowParams>.stride, index: 0)
-                    dispatchCompute2D(enc, pso: flowMatchPipeline, width: temporalFlowPyr[fIdx].width, height: temporalFlowPyr[fIdx].height)
-                }
-
-                let l1 = temporalFlowPyr[0]
-                var flowScale = SIMD2<Float>(Float(inW) / Float(l1.width), Float(inH) / Float(l1.height))
-                enc.setComputePipelineState(flowSmoothPipeline)
-                enc.setTexture(l1, index: 0)
-                enc.setTexture(temporalCurrPyr[0], index: 1)
-                enc.setTexture(motionTex, index: 2)
-                enc.setBytes(&flowScale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-                dispatchCompute2D(enc, pso: flowSmoothPipeline, width: motionTex.width, height: motionTex.height)
-            }
-            enc.endEncoding()
-        }
-
-        s.colorTexture = input
-        s.depthTexture = depthTex
-        s.motionTexture = motionTex
-        s.outputTexture = out
-        s.inputContentWidth = inW
-        s.inputContentHeight = inH
-        s.motionVectorScaleX = 1.0
-        s.motionVectorScaleY = 1.0
-        s.jitterOffsetX = 0.0
-        s.jitterOffsetY = 0.0
-        s.isDepthReversed = false
-        s.reset = temporalNeedsReset
-        s.encode(commandBuffer: cmd)
-
-        swap(&temporalCurrPyr, &temporalPrevPyr)
-        temporalNeedsReset = false
         return out
         #else
         return nil
@@ -1307,7 +1137,6 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             lutTexture = CubeLUT.loadTexture(preset: config.lutPreset, customPath: config.customLUTPath, device: device)
         }
 
-        if config.upscaler == .metalFXTemporal { temporalNeedsReset = true }
         let rawW = CVPixelBufferGetWidth(first), rawH = CVPixelBufferGetHeight(first)
         let layout = Self.computeLayout(rawW: rawW, rawH: rawH, drawableW: width, drawableH: height, config: config)
 

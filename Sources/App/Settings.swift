@@ -47,16 +47,65 @@ enum DisplayRotation: Int, CaseIterable, Identifiable, Codable {
 }
 
 enum UpscalerMode: String, CaseIterable, Identifiable, Codable {
-    case off, metalFXSpatial, metalFXTemporal, fsr1, nvidiaNIS, videoToolboxPlusMetalFX
+    case off, metalFXSpatial, fsr1, nvidiaNIS, videoToolboxPlusMetalFX
     var id: String { rawValue }
     var label: String {
         switch self {
         case .off: "Off (Bilinear)"
         case .metalFXSpatial: "MetalFX Spatial"
-        case .metalFXTemporal: "MetalFX Temporal (Motion AA)"
         case .fsr1: "AMD FSR 1.0 (EASU + RCAS)"
         case .nvidiaNIS: "NVIDIA NIS (Directional)"
         case .videoToolboxPlusMetalFX: "VideoToolbox ML + MetalFX"
+        }
+    }
+}
+
+enum UpscaleQuickPreset: String, CaseIterable, Identifiable {
+    case nisBalanced
+    case nisCrisp
+    case metalFXSpatial
+    case fsr1Sharp
+    case vtML
+    case offRaw
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .nisBalanced: "NVIDIA NIS 5"
+        case .nisCrisp: "NVIDIA NIS 8"
+        case .metalFXSpatial: "MetalFX Spatial"
+        case .fsr1Sharp: "AMD FSR 1.0"
+        case .vtML: "VT ML + MetalFX"
+        case .offRaw: "Off (Raw 1080p)"
+        }
+    }
+    var subtitle: String {
+        switch self {
+        case .nisBalanced: "Best text & clean walls"
+        case .nisCrisp: "Max edge pop (~2.4 ms)"
+        case .metalFXSpatial: "Gritty micro-detail"
+        case .fsr1Sharp: "Ringing-free RCAS 9"
+        case .vtML: "For ≤720p sources"
+        case .offRaw: "Bilinear baseline"
+        }
+    }
+    var upscaler: UpscalerMode {
+        switch self {
+        case .nisBalanced, .nisCrisp: .nvidiaNIS
+        case .metalFXSpatial: .metalFXSpatial
+        case .fsr1Sharp: .fsr1
+        case .vtML: .videoToolboxPlusMetalFX
+        case .offRaw: .off
+        }
+    }
+    var sharpness: Int {
+        switch self {
+        case .nisBalanced: 5
+        case .nisCrisp: 8
+        case .metalFXSpatial: 5
+        case .fsr1Sharp: 9
+        case .vtML: 6
+        case .offRaw: 0
         }
     }
 }
@@ -259,6 +308,15 @@ final class AppSettings: ObservableObject {
     @AppStorage("showStats") var showStats = true
     @AppStorage("recordingCodec") var recordingCodec: RecordingCodec = .hevc
     @AppStorage("recordProcessedOutput") var recordProcessedOutput = true
+
+    func applyUpscalePreset(_ preset: UpscaleQuickPreset) {
+        upscaler = preset.upscaler
+        sharpness = preset.sharpness
+    }
+
+    func matches(_ preset: UpscaleQuickPreset) -> Bool {
+        upscaler == preset.upscaler && sharpness == preset.sharpness
+    }
 
     func applyPreset(_ preset: ExperiencePreset) {
         switch preset {

@@ -25,7 +25,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 
 Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode, but they often lock heavy games to **1080p at 30 fps** — leaving foliage, hair, clothing textures, and distant geometry soft when stretched onto a 1440p or 4K desktop monitor. **CastLight** captures the uncompressed HDMI feed via a USB 3.0 UVC card (`UGREEN 15389`, 5 Gbps `yuvs` 4:2:2) and turns your Apple Silicon Mac into a real-time console upscaler and low-latency display:
 
-- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Choose live between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 (12-tap EASU + RCAS)**, or **MetalFX Temporal** — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
+- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Switch live via one-click sidebar presets between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 (12-tap EASU + RCAS)**, or **VideoToolbox ML** (`≤720p`) — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
 - **30 fps Quality Mode → Smooth 60 fps**: Detect repeated console frames carried inside a `60 Hz` HDMI signal and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
 - **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount = 2`, draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
 - **Measure every tweak**: Interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
@@ -112,7 +112,7 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 ### Picture & Upscaling
 - **Zero-copy UVC capture** supporting `4:2:2` uncompressed (`yuvs` / `2vuy`), `4:2:0` (`420v` / `420f` / 10-bit `x420`), and `BGRA`.
 - **macOS 60 fps hardware rate lock**: re-applies `activeFormat` and `activeVideoMinFrameDuration` inside `commitConfiguration()`, immediately after `session.startRunning()`, and `0.25s` later so macOS CMIO does not revert UVC cards back to 20/30 fps defaults.
-- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **Spatial / Directional Upscalers** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus experimental **MetalFX Temporal** & **VideoToolbox ML** for ≤720p), **FidelityFX RCAS (0–10)**, and **Debanding**.
+- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **One-Click Live Upscaler Presets** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus **VideoToolbox ML** for `≤720p`), **FidelityFX RCAS (0–10)**, and **Debanding**.
 - **Built-in 3D `.cube` LUTs** (*Vice Warmth*, *Filmic S-Curve*, *Vivid Pop*, *Deep Blacks*) plus custom `.cube` file loading, rotation (`0°`/`90°`/`180°`/`270°`), overscan crop, ambient letterbox glow, and optional HDR/EDR expansion.
 
 ### Low Latency & 2× Frame Generation
@@ -183,7 +183,7 @@ Test suites (`17` tests across `7` suites): `AudioRingBufferTests`, `CubeLUTTest
 
 ## Upscaling Technologies & Benchmarks
 
-Compare **NVIDIA NIS (Directional)**, **Apple MetalFX Spatial**, **AMD FSR 1.0 (EASU + RCAS)**, **Apple MetalFX Temporal**, and **Apple VideoToolbox ML** head-to-head on captured Xbox Series S GTA VI `1080p → 1440p` stills and moving gameplay sequences in **[`UPSCALER_BENCHMARK.md`](UPSCALER_BENCHMARK.md)** (complete metrics tables + 2×/3× pixel zoom comparison images).
+Compare **NVIDIA NIS (Directional)**, **Apple MetalFX Spatial**, **AMD FSR 1.0 (EASU + RCAS)**, **Apple MetalFX Temporal** *(benchmarked and excluded from the live picker)*, and **Apple VideoToolbox ML** head-to-head on captured Xbox Series S GTA VI `1080p → 1440p` stills and moving gameplay sequences in **[`UPSCALER_BENCHMARK.md`](UPSCALER_BENCHMARK.md)** (complete metrics tables + 2×/3× pixel zoom comparison images).
 
 ---
 

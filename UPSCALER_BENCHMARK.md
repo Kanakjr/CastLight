@@ -14,7 +14,7 @@ All measurements, GPU timings, and Before/After images below were rendered throu
 | **Apple MetalFX Spatial + RCAS 5** (`.metalFXSpatial`) | `MTLFXSpatialScaler` (`.perceptual`) + 5-tap FidelityFX RCAS | Apple SDK | `2.08–3.22 ms` | `1.29` | **`0.58`** | Amplifies film grain / stucco speckles | **Best for maximum gritty micro-detail pop** on outdoor environments & textures. |
 | **NVIDIA NIS v1.0.3** (`.nvidiaNIS`) | 6-tap 64-phase directional scaler (`0°/45°/90°/135°`) + LTI directional USM (`nvidia_nis_scaler`) | **MIT** | **`2.12–2.70 ms`** | **`1.24` (Sharp 5)** / **`1.70` (Sharp 8)** | **`0.54`** | **`31%` lower Laplacian noise** on flat surfaces | **🏆 Best overall balance** — matches/beats MetalFX edge crispness (`+32%` at Sharp 8) with clean flat walls & razor-sharp HUD/sign typography. |
 | **AMD FSR 1.0 EASU + RCAS** (`.fsr1`) | 12-tap elliptical Lanczos2 `[min4, max4]` clamp (`fsr1_easu`) + FidelityFX RCAS | **MIT** | `2.10–2.70 ms` | `0.74` (RCAS 5) / `0.96` (RCAS 9) | `0.41` | Zero edge ringing; softest grain | **Best ringing-free clean image** when tuned to **RCAS `8–9`** (recommended when scenes have heavy film grain). |
-| **Apple MetalFX Temporal** (`.metalFXTemporal`) | 4-level GPU Pyramidal Optical Flow + `MTLFXTemporalScaler` | Apple SDK | `10.58 ms` | `0.65` | `0.17` | Blurs unjittered HDMI frames | **Not recommended for HDMI cards.** Requires game-engine subpixel jitter; compressed unjittered HDMI blurs below bilinear while costing `4×` GPU time. |
+| **Apple MetalFX Temporal** *(Benchmarked & removed)* | 4-level GPU Pyramidal Optical Flow + `MTLFXTemporalScaler` | Apple SDK | `10.58 ms` | `0.65` | `0.17` | Blurs unjittered HDMI frames | **Removed from live picker.** Requires game-engine subpixel jitter; compressed unjittered HDMI blurs below bilinear while costing `4×` GPU time. |
 | **Apple VideoToolbox 8K ML SR** *(Probed only)* | `VTSuperResolutionScalerConfiguration` (`scaleFactor = 4`, `.video`, `64RGBAHalf`) | Apple SDK (macOS 26+) | `1671.5–2127.2 ms` (`~0.6 FPS`) | — | — | Offline video model | **Unsuitable for live play.** On M4, only `4×` (`1080p→8K`) is exposed (whereas `VTLowLatencySuperResolutionScalerConfiguration` is capped at `≤1280px`). |
 
 ---
@@ -93,7 +93,7 @@ All measurements, GPU timings, and Before/After images below were rendered throu
 
 ![Tech 3 Motion Head-to-Head: MetalFX Spatial vs FSR 1.0 vs NVIDIA NIS vs MetalFX Temporal](.github/images/benchmarks/tech3_temporal_head_to_head.png)
 
-**Verdict:** Kept available as `"MetalFX Temporal (Motion AA)"` for experimentation/comparison, but **not recommended for live HDMI capture**. Spatial reconstruction (`NVIDIA NIS` / `MetalFX Spatial` / `AMD FSR 1.0`) is dramatically sharper and `4×` faster.
+**Verdict:** **Removed from the live CastLight picker** after benchmarking; spatial reconstruction (`NVIDIA NIS` / `MetalFX Spatial` / `AMD FSR 1.0`) is dramatically sharper and `4×` faster for HDMI capture cards.
 
 ---
 
