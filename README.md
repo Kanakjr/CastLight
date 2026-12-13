@@ -10,7 +10,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
 ![MetalFX & VideoToolbox](https://img.shields.io/badge/GPU-MetalFX%20%2B%20VideoToolbox-2ee68d.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![YouTube Demo](https://img.shields.io/badge/YouTube-Live%20Demo-FF0000.svg?logo=youtube&logoColor=white)](https://youtu.be/9In5MIadRWY)
+[![YouTube Demo](https://img.shields.io/badge/YouTube-Live%20Demo-FF0000.svg?logo=youtube&logoColor=white)](https://youtu.be/qHu6ERZQTXI)
 [![Blog Story](https://img.shields.io/badge/blog-Read%20the%20build%20story-FFD700.svg)](https://kanakjr.in/blog/castlight-xbox-series-s-mac)
 
 <br>
@@ -34,7 +34,7 @@ Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode,
 
 ## Before vs. After (Xbox Series S → Mac 1440p)
 
-> **[Watch the live 1440p Before vs. After demo on YouTube](https://youtu.be/9In5MIadRWY)**
+> **[Watch the live 1440p60 Before vs. After demo on YouTube](https://youtu.be/qHu6ERZQTXI)**
 
 <div align="center">
 
