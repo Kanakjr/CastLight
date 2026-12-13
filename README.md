@@ -23,12 +23,12 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 
 ## Why CastLight
 
-I started out playing Xbox over Wi-Fi using [iGreenLight](https://github.com/andreencar/iGreenLight). The native MetalFX pipeline looked way better than a browser tab, but wireless compression and Wi-Fi jitter still bottlenecked image fidelity and responsiveness. Switching to a wired USB 3.0 HDMI capture card (`UGREEN 15389`, 5 Gbps) gave me an uncompressed `1920×1080` `yuvs` (4:2:2) signal straight into the Mac — and **CastLight** builds a low-latency Metal display pipeline directly on top of it:
+Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode, but they often lock heavy games to **1080p at 30 fps** — leaving foliage, hair, clothing textures, and distant geometry soft when stretched onto a 1440p or 4K desktop monitor. **CastLight** captures the uncompressed HDMI feed via a USB 3.0 UVC card (`UGREEN 15389`, 5 Gbps `yuvs` 4:2:2) and turns your Apple Silicon Mac into a real-time console upscaler and low-latency display:
 
-- Upscale `1080p` console output to a `1440p` / `4K` Mac display in **`~2.5 ms` GPU time** using **MetalFX Spatial** + **FidelityFX RCAS**
-- Keep capture-to-display latency down (`framebufferOnly = true`, `maximumDrawableCount = 2`, draw-on-arrival, `.latencyCritical` App Nap opt-out)
-- Detect repeated console frames (`30 fps` Quality Mode games carried inside a `60 Hz` HDMI link) and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
-- Inspect **Raw Input vs. CastLight Enhanced** live with an interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
+- **1080p → 1440p / 4K in `~2.5 ms` GPU time**: **MetalFX Spatial** (`MTLFXSpatialScaler`) + **Luma-Guided Chroma Reconstruction** + **FidelityFX RCAS** reconstruct crisp edge and surface detail (`×2.01` measured sharpness gain) without blowing out contrast (`×1.01`) or color (`×1.00`)
+- **30 fps Quality Mode → Smooth 60 fps**: Detect repeated console frames carried inside a `60 Hz` HDMI signal and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
+- **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount = 2`, draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
+- **Measure every tweak**: Interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
 
 ---
 
@@ -48,11 +48,23 @@ I started out playing Xbox over Wi-Fi using [iGreenLight](https://github.com/and
 
 *Frame-exact detail crop captured via CastLight's Diagnostics Recorder (`×2.01` measured sharpness gain while keeping contrast `×1.01` and saturation `×1.00` neutral).*
 
+<br>
+
+| Raw 1080p Input | CastLight MetalFX 1440p + RCAS | Split Close-up (`⌘\`) |
+|---|---|---|
+| ![Raw 1080p HDMI input before upscaling](.github/images/before-1080p-raw.jpg) | ![MetalFX 1440p plus RCAS enhanced output](.github/images/after-1440p-metalfx.jpg) | ![Close-up split slider comparison](.github/images/split-closeup.jpg) |
+
 </div>
 
 ---
 
 ## Render & Audio Pipeline
+
+<div align="center">
+
+![Series S 1080p30 to MetalFX 1440p60 upscaling pipeline diagram](.github/images/series-s-pipeline.jpg)
+
+</div>
 
 ```
 HDMI Console (Xbox Series S / PS5 / Switch)
