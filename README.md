@@ -56,6 +56,26 @@ Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode,
 
 </div>
 
+### Live Session Captures: 1:1 Before vs. After (`1920×1080` → `2560×1440`)
+
+Matched frame pairs saved automatically by CastLight's Diagnostics Recorder during Xbox Series S gameplay (`MetalFX Spatial + RCAS + Deband`, zero contrast/color clipping):
+
+| Scene & Focus | Measured Gain | Session Snapshot |
+|---|---|---|
+| **Store Standoff** (shelves, glass, hair) | Sharpness `×2.59` (`0.019 → 0.050`), Contrast `×1.01`, Sat `×1.01` | `2026-12-13_18-56-39 #008` |
+| **Outside Mart** (paisley bandanas, denim, sign) | Sharpness `×2.84` (`0.016 → 0.045`), Contrast `×1.00`, Sat `×1.00` | `2026-12-13_18-56-39 #007` |
+| **Store Counter + HUD** (`$3,008` HUD, labels, flowers) | Sharpness `×2.32` (`0.030 → 0.069`), Contrast `×1.02`, Sat `×1.01` | `2026-12-13_18-56-39 #005` |
+| **Uncle Jack's Mall** (brickwork, car, asphalt) | Sharpness `×2.51` (`0.025 → 0.064`), Contrast `×1.02`, Sat `×1.01` | `2026-12-13_18-56-39 #003` |
+| **Motel Parking Lot** (van typography, railings) | Sharpness `×2.84` (`0.017 → 0.050`), Contrast `×1.00`, Sat `×1.01` | `2026-12-13_13-16-58 #006` |
+| **Railroad Golden Hour** (overhead wires, grass, ballast) | Sharpness `×2.50` (`0.024 → 0.059`), Contrast `×1.01`, Sat `×1.00` | `2026-12-13_13-16-58 #004` |
+
+![Store Standoff 1:1 Before vs After comparison](.github/images/comparisons/01-store-standoff.jpg)
+![Outside Mart Bandanas 1:1 Before vs After comparison](.github/images/comparisons/02-bandanas-exterior.jpg)
+![Convenience Store Counter and HUD 1:1 Before vs After comparison](.github/images/comparisons/03-store-counter-hud.jpg)
+![Uncle Jack's Strip Mall 1:1 Before vs After comparison](.github/images/comparisons/04-uncle-jacks-mall.jpg)
+![Motel Locksmith Van Dusk 1:1 Before vs After comparison](.github/images/comparisons/05-motel-locksmith.jpg)
+![Railroad Tracks Golden Hour 1:1 Before vs After comparison](.github/images/comparisons/06-railroad-dusk.jpg)
+
 ---
 
 ## Render & Audio Pipeline
