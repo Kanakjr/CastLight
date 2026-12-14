@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CoreVideo
+import QuartzCore
 @testable import CastLight
 
 /// Regression for the live meter reading "Full 0–255, min 0, max 255, 50% below 16" on a limited-range signal whose
@@ -67,5 +68,28 @@ struct LumaMeterTests {
         h[236] = 20; h[238] = 20                      // 0.04%
         h[120] = 100_000 - 340
         #expect(LumaMeter.rangeGuess(h) == "Limited 16–235")
+    }
+
+    /// Live regression: with Apple ML frame gen on, generated 420v frames (with 0/255 overshoot) were sampled too, and
+    /// the HUD read "420v · Full 0–255" for a limited-range yuvs capture.
+    @Test func rendererMetersCapturedFramesOnly() async throws {
+        let renderer = try MetalVideoRenderer()
+        let real = Self.frame(Self.limitedGame)
+        let generatedFull = Self.frame(Self.fullRange)
+        let generated420 = FrameGeneratorTests.make420v(width: 320, height: 180, boxX: 40)
+        for i in 0..<400 {
+            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(real), ptsNs: Int64(i) * 33_333_333,
+                                              arrivedAt: CACurrentMediaTime(), isGenerated: false))
+            // Three generated frames per real one, so every-120th sampling of ALL frames would only ever hit
+            // generated frames (index ≡ 3 mod 4), while sampling real frames only must ignore them.
+            for g in 0..<3 {
+                renderer.enqueue(RenderInputFrame(source: .pixelBuffer(g == 1 ? generatedFull : generated420),
+                                                  ptsNs: Int64(i) * 33_333_333 + Int64(g + 1) * 8_000_000,
+                                                  arrivedAt: CACurrentMediaTime(), isGenerated: true))
+            }
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(renderer.lumaSummary.hasPrefix("Limited 16–235"), "\(renderer.lumaSummary)")
+        #expect(renderer.pixelFormatName == "yuvs")
     }
 }

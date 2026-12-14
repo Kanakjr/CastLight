@@ -333,11 +333,20 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     // MARK: Frame Ingestion
 
     func enqueue(_ frame: RenderInputFrame) {
-        switch frame.source {
-        case .pixelBuffer(let pb):
-            lumaMeter.sample(pb)
-        case .gpuTexture(_, let rawPB, _, _, _):
-            if let rawPB { lumaMeter.sample(rawPB) }
+        // Brightness meter and the HUD's pixel-format label describe the captured signal, so they only look at real
+        // frames. Apple ML's generated frames are 420v with interpolation overshoot down to 0 and up to 255, which
+        // made a limited-range 4:2:2 capture read "420v · Full 0–255".
+        if !frame.isGenerated {
+            let captured: CVPixelBuffer?
+            switch frame.source {
+            case .pixelBuffer(let pb): captured = pb
+            case .gpuTexture(_, let rawPB, _, _, _): captured = rawPB
+            }
+            if let captured {
+                lumaMeter.sample(captured)
+                let name = fourCCString(CVPixelBufferGetPixelFormatType(captured))
+                lock.lock(); currentPixelFormatName = name; lock.unlock()
+            }
         }
         let now = CACurrentMediaTime()
         lock.lock()
@@ -857,12 +866,10 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             lastSize = (w, h)
             lock.lock()
             currentSourceDims = (w, h)
-            currentPixelFormatName = fmtStr
+            if currentPixelFormatName == "-" { currentPixelFormatName = fmtStr } // offscreen/benchmark use
             lock.unlock()
             let cb = onFrameSize
             DispatchQueue.main.async { cb?(w, h) }
-        } else if !writeIntoRawOnly {
-            lock.lock(); currentPixelFormatName = fmtStr; lock.unlock()
         }
 
         if keepRaw && !writeIntoRawOnly {
