@@ -205,6 +205,8 @@ final class FrameTiming: @unchecked Sendable {
     private var _avgTotalMs: Double = 0
     private var _avgLatencyMs: Double = 0
     private var _p95LatencyMs: Double = 0
+    private var contentLag: [Double] = []
+    private var _avgContentLatencyMs: Double = 0
 
     func add(gpu g: Double, total t: Double) {
         lock.lock(); defer { lock.unlock() }
@@ -232,6 +234,20 @@ final class FrameTiming: @unchecked Sendable {
     }
 
     var current: String { lock.lock(); defer { lock.unlock() }; return summary }
+    /// Arrival → on screen for real (not generated) frames: how long the picture trails the incoming signal, which is
+    /// what audio has to be delayed by for lip-sync. Generated midpoints are shown earlier relative to their trigger
+    /// frame and would bias the plain display-latency average low.
+    func addContentLatency(_ ms: Double) {
+        guard ms > 0 && ms < 500 else { return }
+        lock.lock(); defer { lock.unlock() }
+        contentLag.append(ms)
+        guard contentLag.count >= 30 else { return }
+        _avgContentLatencyMs = contentLag.reduce(0, +) / Double(contentLag.count)
+        contentLag.removeAll(keepingCapacity: true)
+    }
+
+    var avgContentLatencyMs: Double { lock.lock(); defer { lock.unlock() }; return _avgContentLatencyMs }
+
     var currentLatency: String { lock.lock(); defer { lock.unlock() }; return latencySummary }
     var avgGPUMs: Double { lock.lock(); defer { lock.unlock() }; return _avgGPUMs }
     var avgTotalMs: Double { lock.lock(); defer { lock.unlock() }; return _avgTotalMs }

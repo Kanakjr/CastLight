@@ -314,6 +314,10 @@ final class AppSettings: ObservableObject {
     @AppStorage("audioMuted") var audioMuted = false
     @AppStorage("audioVolume") var audioVolume: Double = 1.0
     @AppStorage("audioDelayMs") var audioDelayMs: Double = 0.0
+    /// Automatic lip-sync: delay audio by the measured video latency minus the speaker latency. `audioTrimMs` is a
+    /// manual correction on top (e.g. if the capture card itself sends audio early or late).
+    @AppStorage("audioSyncAuto") var audioSyncAuto = true
+    @AppStorage("audioTrimMs") var audioTrimMs: Double = 0.0
 
     // Window & HUD
     @AppStorage("startFullscreen") var startFullscreen = false

@@ -18,7 +18,7 @@ struct StatsOverlay: View {
             Text("latency: \(telemetry.latencySummary)")
             Text("pacing: \(telemetry.pacingSummary)")
             Text("luma: \(telemetry.lumaSummary)")
-            Text(String(format: "audio buffer: %.1f ms (target delay %.0f ms)", telemetry.audioBufferedMs, telemetry.audioDelayMs))
+            Text(String(format: "audio buffer: %.1f ms (delay %.0f ms%@)", telemetry.audioBufferedMs, telemetry.audioDelayMs, telemetry.audioSyncSummary))
             Text("session log: \(telemetry.diagnosticsActive ? "active (\(telemetry.snapshotsSaved) before/after)" : "off")")
         }
         .font(.system(size: 11, design: .monospaced))

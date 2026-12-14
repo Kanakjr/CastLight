@@ -161,6 +161,8 @@ struct ViewerView: View {
             .onChange(of: settings.audioMuted) { session.applySettings() }
             .onChange(of: settings.audioVolume) { session.applySettings() }
             .onChange(of: settings.audioDelayMs) { session.applySettings() }
+            .onChange(of: settings.audioSyncAuto) { session.applySettings() }
+            .onChange(of: settings.audioTrimMs) { session.applySettings() }
             .onChange(of: settings.recordProcessedOutput) { session.applySettings() }
     }
 
