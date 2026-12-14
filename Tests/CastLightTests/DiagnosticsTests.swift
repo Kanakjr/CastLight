@@ -33,7 +33,9 @@ struct DiagnosticsTests {
         let recorder = DiagnosticsRecorder(sourceTitle: "UnitTest", snapshotIntervalSec: 10.0, maxAutoSnapshots: 4)
         defer { try? FileManager.default.removeItem(at: recorder.sessionDir) }
 
-        #expect(recorder.shouldTakeAutoSnapshot() == true)
+        // Not on the first (often blank) frames; due 3 s into the session.
+        #expect(recorder.shouldTakeAutoSnapshot() == false)
+        #expect(recorder.shouldTakeAutoSnapshot(now: Date().addingTimeInterval(3.5)) == true)
 
         recorder.recordTelemetry(
             inputRes: "1920×1080",
