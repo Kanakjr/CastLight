@@ -136,6 +136,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     var fpsIn: Double { pacing.fpsIn }
     var fpsOut: Double { pacing.fpsOut }
     var presentIntervals: IntervalStats { pacing.shownIntervals }
+    var avgContentLatencyMs: Double { timing.avgContentLatencyMs }
     var lumaSummary: String { lumaMeter.currentSummary }
     var sourceDimensions: (Int, Int) { lock.lock(); defer { lock.unlock() }; return currentSourceDims }
     var drawableDimensions: (Int, Int) { lock.lock(); defer { lock.unlock() }; return currentDrawableDims }
@@ -764,9 +765,11 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
         if let item {
             let arrivedAt = item.arrivedAt
+            let isReal = !item.isGenerated
             Self.whenPresented(drawable, cmd) { [pacing, timing] time in
                 pacing.presented(at: time, drawn: tickTime)
                 timing.addDisplayLatency((time - arrivedAt) * 1000)
+                if isReal { timing.addContentLatency((time - arrivedAt) * 1000) }
             }
         }
         if let presentedHook {

@@ -19,6 +19,7 @@ struct ViewerTelemetry {
     var lumaSummary = "-"
     var audioBufferedMs: Double = 0
     var audioDelayMs: Double = 0
+    var audioSyncSummary = ""
     var snapshotsSaved = 0
     var diagnosticsActive = false
 }
@@ -151,6 +152,7 @@ final class ViewerSession: ObservableObject {
                 let dims = renderer.sourceDimensions
                 let drawDims = renderer.drawableDimensions
                 let curDiag = self.diagnostics
+                self.updateAutoLipSync(force: false)
                 self.telemetry = ViewerTelemetry(
                     sourceLabel: self.target.title,
                     inputResolution: dims.0 > 0 ? "\(dims.0)×\(dims.1)" : "-",
@@ -165,7 +167,8 @@ final class ViewerSession: ObservableObject {
                     pacingSummary: renderer.pacingSummary,
                     lumaSummary: renderer.lumaSummary,
                     audioBufferedMs: self.audioEngine.bufferedMs,
-                    audioDelayMs: AppSettings.shared.audioDelayMs,
+                    audioDelayMs: self.appliedAudioDelayMs,
+                    audioSyncSummary: self.audioSyncSummary,
                     snapshotsSaved: curDiag?.totalSnapshotsSaved ?? 0,
                     diagnosticsActive: curDiag != nil
                 )
@@ -188,7 +191,7 @@ final class ViewerSession: ObservableObject {
                         frameGenStatus: frameGen.status,
                         upscaleStatus: renderer.upscaleStatus,
                         audioBufferedMs: self.audioEngine.bufferedMs,
-                        audioDelayMs: AppSettings.shared.audioDelayMs,
+                        audioDelayMs: self.appliedAudioDelayMs,
                         lumaSummary: renderer.lumaSummary,
                         settings: self.settingsSnapshot(),
                         extra: self.presentationExtras(renderer)
@@ -246,7 +249,12 @@ final class ViewerSession: ObservableObject {
         audioEngine.enabled = s.audioEnabled
         audioEngine.muted = s.audioMuted
         audioEngine.volume = Float(s.audioVolume)
-        audioEngine.setDelayMs(s.audioDelayMs)
+        if s.audioSyncAuto {
+            updateAutoLipSync(force: true)
+        } else {
+            appliedAudioDelayMs = s.audioDelayMs
+            audioEngine.setDelayMs(s.audioDelayMs)
+        }
 
         recordProcessed = s.recordProcessedOutput
 
@@ -407,11 +415,50 @@ final class ViewerSession: ObservableObject {
         }
     }
 
+    // MARK: Lip-sync
+
+    private var appliedAudioDelayMs: Double = 0
+    private var outputDevice: LipSync.OutputDevice?
+    private var outputDeviceCheckedAt: CFTimeInterval = 0
+
+    private var audioSyncSummary: String {
+        guard AppSettings.shared.audioSyncAuto else { return " · manual" }
+        guard let dev = outputDevice else { return " · auto" }
+        return String(format: " · auto: video %.0f − %@ %.0f ms", renderer?.avgContentLatencyMs ?? 0,
+                      dev.isBluetooth ? "Bluetooth" : "output", dev.latencyMs)
+    }
+
+    /// Keeps the audio delay equal to video latency minus speaker latency (plus the user's trim).
+    private func updateAutoLipSync(force: Bool) {
+        let s = AppSettings.shared
+        guard s.audioSyncAuto else { return }
+        let now = CACurrentMediaTime()
+        if force || now - outputDeviceCheckedAt > 5 {
+            outputDeviceCheckedAt = now
+            let dev = LipSync.defaultOutputDevice()
+            if dev?.name != outputDevice?.name {
+                log("Audio", String(format: "Output device: %@ (latency %.1f ms%@)", dev?.name ?? "none", dev?.latencyMs ?? 0,
+                                    dev?.isBluetooth == true ? ", Bluetooth" : ""))
+            }
+            outputDevice = dev
+        }
+        let target = LipSync.autoDelayMs(videoLatencyMs: renderer?.avgContentLatencyMs ?? 0,
+                                         outputLatencyMs: outputDevice?.latencyMs ?? 0,
+                                         trimMs: s.audioTrimMs)
+        if force || abs(target - appliedAudioDelayMs) >= LipSync.hysteresisMs {
+            appliedAudioDelayMs = target
+            audioEngine.setDelayMs(target)
+        }
+    }
+
     /// Present-interval jitter, display refresh and window visibility, so judder and throttled (hidden-window)
     /// samples can be told apart in metrics.jsonl.
     private func presentationExtras(_ renderer: MetalVideoRenderer) -> [String: Any] {
         let iv = renderer.presentIntervals
         var extra: [String: Any] = [
+            "videoContentLatencyMs": (renderer.avgContentLatencyMs * 100).rounded() / 100,
+            "audioOutputLatencyMs": ((outputDevice?.latencyMs ?? 0) * 100).rounded() / 100,
+            "audioSyncAuto": AppSettings.shared.audioSyncAuto,
             "presentIntervalMs": (iv.mean * 100).rounded() / 100,
             "presentJitterMs": (iv.sd * 100).rounded() / 100,
             "presentP95Ms": (iv.p95 * 100).rounded() / 100

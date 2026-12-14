@@ -170,13 +170,24 @@ struct SettingsDrawer: View {
                                 Text("Volume")
                                 Slider(value: $settings.audioVolume, in: 0...1.5)
                             }
-                            HStack {
-                                Text("Lip-Sync Delay")
-                                Spacer()
-                                Text("\(Int(settings.audioDelayMs.rounded())) ms")
-                                    .foregroundStyle(CastTheme.accent)
+                            Toggle("Automatic lip-sync (follows video latency)", isOn: $settings.audioSyncAuto)
+                            if settings.audioSyncAuto {
+                                HStack {
+                                    Text("Lip-Sync Trim")
+                                    Spacer()
+                                    Text("\(Int(settings.audioTrimMs.rounded())) ms · applied \(Int(session.telemetry.audioDelayMs.rounded())) ms")
+                                        .foregroundStyle(CastTheme.accent)
+                                }
+                                Slider(value: $settings.audioTrimMs, in: -60...150, step: 2)
+                            } else {
+                                HStack {
+                                    Text("Lip-Sync Delay")
+                                    Spacer()
+                                    Text("\(Int(settings.audioDelayMs.rounded())) ms")
+                                        .foregroundStyle(CastTheme.accent)
+                                }
+                                Slider(value: $settings.audioDelayMs, in: 0...250, step: 2)
                             }
-                            Slider(value: $settings.audioDelayMs, in: 0...250, step: 2)
                         }
 
                         section("Capture & Recording") {
