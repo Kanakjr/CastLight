@@ -132,7 +132,7 @@ struct PresentParams {
     float4 deband;     // xy: sampling radius in content uv, z: threshold (0 = off), w: grain amplitude
     float4 edr;        // x: peak (1 = no expansion), y: knee (linear), z: frame seed, w: 1 = linear extended-sRGB
     float4 ambient;    // x: 1 = fill bars, y: edge brightness, z: falloff length, w: saturation
-    float4 sharpen;    // x: RCAS lobe (0..0.18), y: overscan inset (0..0.1), z: rotation (0..3), w: unused
+    float4 sharpen;    // x: CAS sharpen weight (0..0.18), y: overscan inset (0..0.1), z: rotation (0..3), w: unused
     float4 extras;     // x: lutIntensity, y: splitEnabled, z: splitPos, w: 1 if lutTex bound
 };
 
@@ -219,7 +219,8 @@ fragment float4 present_fragment(VOut in [[stage_in]],
     float3 raw = c;
     float2 texel = 1.0 / float2(tex.get_width(), tex.get_height());
 
-    // 1. FidelityFX RCAS sharpening (edge-aware single-radius)
+    // 1. CAS-style contrast-adaptive sharpening: 5-tap cross with AMD CAS's sqrt(min/max) amplitude, so flat and
+    //    already-contrasty areas get less. Not a port of FidelityFX RCAS (no per-pixel lobe limiter / noise detection).
     if (p.sharpen.x > 0.0) {
         float3 n = tex.sample(s, contentUV - float2(0, texel.y)).rgb;
         float3 d = tex.sample(s, contentUV + float2(0, texel.y)).rgb;
@@ -413,13 +414,6 @@ kernel void optical_flow_smooth_upscale(texture2d<float, access::sample> coarseF
     }
     float2 vec = (sum / max(wSum, 1e-4)) * flowScale;
     fullFlow.write(float4(vec, 0, 1), gid);
-}
-
-// Fill uniform depth (0.5) for MetalFX Frame Interpolator when game depth isn't exposed over HDMI.
-kernel void fill_uniform_depth(texture2d<float, access::write> depthTex [[texture(0)]],
-                               uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= depthTex.get_width() || gid.y >= depthTex.get_height()) return;
-    depthTex.write(float4(0.5, 0, 0, 1), gid);
 }
 
 // Fast bidirectional occlusion-aware frame synthesis at phase t (typically 0.5) between prevTex and currTex.

@@ -75,7 +75,7 @@ struct SettingsDrawer: View {
                                 ForEach(UpscalerMode.allCases) { m in Text(m.label).tag(m) }
                             }
                             HStack {
-                                Text(settings.upscaler == .nvidiaNIS ? "Directional Sharpness (NIS)" : "Sharpening (RCAS)")
+                                Text(settings.upscaler == .nvidiaNIS ? "Directional Sharpness (NIS)" : "Sharpening (CAS)")
                                 Spacer()
                                 Text(settings.sharpness == 0 ? "Off" : "\(settings.sharpness)")
                                     .foregroundStyle(CastTheme.secondaryText)

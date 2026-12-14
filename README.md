@@ -2,7 +2,7 @@
 
 # CastLight
 
-### Native macOS HDMI capture viewer with NVIDIA NIS, AMD FSR 1.0, MetalFX upscaling, FidelityFX RCAS sharpening, and 2× ML / Optical-Flow frame generation for Apple Silicon.
+### Native macOS HDMI capture viewer with NVIDIA NIS, AMD FSR 1.0, MetalFX upscaling, CAS-style contrast-adaptive sharpening, and 2× ML / Optical-Flow frame generation for Apple Silicon.
 
 Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via a USB 3.0 UVC capture card — zero Electron, zero OBS overhead, pure Swift + Metal.
 
@@ -25,7 +25,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 
 Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode, but they often lock heavy games to **1080p at 30 fps** — leaving foliage, hair, clothing textures, and distant geometry soft when stretched onto a 1440p or 4K desktop monitor. **CastLight** captures the uncompressed HDMI feed via a USB 3.0 UVC card (`UGREEN 15389`, 5 Gbps `yuvs` 4:2:2) and turns your Apple Silicon Mac into a real-time console upscaler and low-latency display:
 
-- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Switch live via one-click sidebar presets between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 (12-tap EASU + RCAS)**, or **VideoToolbox ML** (`≤720p`) — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
+- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Switch live via one-click sidebar presets between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 EASU (12-tap) + CAS sharpening**, or **VideoToolbox ML** (`≤720p`) — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
 - **30 fps Quality Mode → Smooth 60 fps**: Detect repeated console frames carried inside a `60 Hz` HDMI signal and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
 - **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount = 2`, draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
 - **Measure every tweak**: Interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
@@ -38,27 +38,27 @@ Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode,
 
 <div align="center">
 
-![Interactive Before / After Split-Screen comparing Raw 1080p Input vs CastLight MetalFX + RCAS at 2560x1440](.github/images/split-comparison.jpg)
+![Interactive Before / After Split-Screen comparing Raw 1080p Input vs CastLight MetalFX + CAS at 2560x1440](.github/images/split-comparison.jpg)
 
-*Live interactive split-screen (`⌘\`): unprocessed `1920×1080` HDMI capture on the left vs. `MetalFX Spatial 1920×1080→2560×1440 + RCAS + Deband` on the right.*
+*Live interactive split-screen (`⌘\`): unprocessed `1920×1080` HDMI capture on the left vs. `MetalFX Spatial 1920×1080→2560×1440 + CAS + Deband` on the right.*
 
 <br>
 
-![Side-by-side detail crop comparing 1080p raw capture to MetalFX 1440p + RCAS](.github/images/before-vs-after-detail.jpg)
+![Side-by-side detail crop comparing 1080p raw capture to MetalFX 1440p + CAS](.github/images/before-vs-after-detail.jpg)
 
 *Frame-exact detail crop captured via CastLight's Diagnostics Recorder (`×2.01` measured sharpness gain while keeping contrast `×1.01` and saturation `×1.00` neutral).*
 
 <br>
 
-| Raw 1080p Input | CastLight MetalFX 1440p + RCAS | Split Close-up (`⌘\`) |
+| Raw 1080p Input | CastLight MetalFX 1440p + CAS | Split Close-up (`⌘\`) |
 |---|---|---|
-| ![Raw 1080p HDMI input before upscaling](.github/images/before-1080p-raw.jpg) | ![MetalFX 1440p plus RCAS enhanced output](.github/images/after-1440p-metalfx.jpg) | ![Close-up split slider comparison](.github/images/split-closeup.jpg) |
+| ![Raw 1080p HDMI input before upscaling](.github/images/before-1080p-raw.jpg) | ![MetalFX 1440p plus CAS enhanced output](.github/images/after-1440p-metalfx.jpg) | ![Close-up split slider comparison](.github/images/split-closeup.jpg) |
 
 </div>
 
 ### Live Session Captures: 1:1 Before vs. After (`1920×1080` → `2560×1440`)
 
-Matched frame pairs saved automatically by CastLight's Diagnostics Recorder during Xbox Series S gameplay (`MetalFX Spatial + RCAS + Deband`, zero contrast/color clipping):
+Matched frame pairs saved automatically by CastLight's Diagnostics Recorder during Xbox Series S gameplay (`MetalFX Spatial + CAS + Deband`, zero contrast/color clipping):
 
 | Scene & Focus | Measured Gain | Session Snapshot |
 |---|---|---|
@@ -98,11 +98,11 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
    │                   ├─ Luma-guided 4:2:2 YUY2 / 4:2:0 NV12 → 10-bit `rgb10a2Unorm`
    │                   ├─ Optional VideoToolbox ML Super-Resolution (≤1280px sources)
    │                   ├─ MetalFX Spatial Scaler (`MTLFXSpatialScaler`, perceptual mode)
-   │                   ├─ FidelityFX RCAS + 8-bit Gradient Debanding + 3D `.cube` LUT + EDR
+   │                   ├─ CAS sharpening + 8-bit Gradient Debanding + 3D `.cube` LUT + EDR
    │                   └─ Direct scanout (`framebufferOnly = true`, `maximumDrawableCount = 2`)
    │
    └──▶ Audio ──▶ CaptureAudioEngine (48 kHz Float32 ring buffer → CoreAudio DefaultOutput)
-                       └─ Auto-follows AirPods/speakers + 0–250 ms lip-sync delay slider
+                       └─ Automatic lip-sync: delay = measured video latency − speaker latency (+ trim slider)
 ```
 
 ---
@@ -112,16 +112,18 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 ### Picture & Upscaling
 - **Zero-copy UVC capture** supporting `4:2:2` uncompressed (`yuvs` / `2vuy`), `4:2:0` (`420v` / `420f` / 10-bit `x420`), and `BGRA`.
 - **macOS 60 fps hardware rate lock**: re-applies `activeFormat` and `activeVideoMinFrameDuration` inside `commitConfiguration()`, immediately after `session.startRunning()`, and `0.25s` later so macOS CMIO does not revert UVC cards back to 20/30 fps defaults.
-- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **One-Click Live Upscaler Presets** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus **VideoToolbox ML** for `≤720p`), **FidelityFX RCAS (0–10)**, and **Debanding**.
+- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **One-Click Live Upscaler Presets** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus **VideoToolbox ML** for `≤720p`), **CAS-style sharpening (0–10)**, and **Debanding**.
 - **Built-in 3D `.cube` LUTs** (*Vice Warmth*, *Filmic S-Curve*, *Vivid Pop*, *Deep Blacks*) plus custom `.cube` file loading, rotation (`0°`/`90°`/`180°`/`270°`), overscan crop, ambient letterbox glow, and optional HDR/EDR expansion.
 
 ### Low Latency & 2× Frame Generation
 - **Draw-on-arrival scanout** with `framebufferOnly = true`, `maximumDrawableCount = 2`, and `ProcessInfo.beginActivity([.userInteractive, .latencyCritical])` to prevent App Nap throttling.
+- **Measured latency** (capture arrival → on screen, inside the app; HDMI, USB and the panel add to this): about **20 ms** with frame generation off and **40–47 ms** with it on (the real frame is held back so the generated midpoint can be shown first).
+- **Display refresh matching**: in fullscreen, a 75 Hz monitor is switched to 60 Hz for this app only (reverts on exit), so 60 fps video isn't shown with an uneven 1-1-1-2 refresh cadence. Toggle in Settings.
 - **2× Frame Generation (`⌘G`)**:
-  - **Smart 30-in-60 Repeat Detection**: computes a fast `160×90` luma signature to distinguish 30 fps console games over 60 Hz HDMI links from true 60 fps titles (automatically bypassing in `.thirtyFPSOnly` mode).
+  - **Cadence detection**: classifies the last 12 unique-frame gaps as native 60, 30-in-60 game, irregular or still picture, so native 60 fps content and menus are bypassed instead of "doubled" and the status line says why.
   - **Apple ML (`VTLowLatencyFrameInterpolation`)**: Neural Engine interpolation at `≤1080p` on macOS 26+.
   - **GPU Pyramidal Optical Flow (`OpticalFlowEngine`)**: 4-level Metal compute bidirectional occlusion-aware synthesis for `1440p` or high-FPS modes.
-  - **Decoupled `releaseQueue`**: releases delayed real frames at half-interval (`interval / 2`) independently of ML inference completion so frames stay evenly paced instead of bunching in `pending`.
+  - **Even output clock**: midpoint and real frames are released on strict timers locked to the capture clock (latency budget from the measured p90 generation time), so output stays at an even 16.7 ms on the reference clip (interval sd 1.9 ms, 0.5 missed refreshes/s at 60 Hz).
 
 ### Controls, Simulation & Diagnostics
 
@@ -183,7 +185,7 @@ Test suites (`17` tests across `7` suites): `AudioRingBufferTests`, `CubeLUTTest
 
 ## Upscaling Technologies & Benchmarks
 
-Compare **NVIDIA NIS (Directional)**, **Apple MetalFX Spatial**, **AMD FSR 1.0 (EASU + RCAS)**, **Apple MetalFX Temporal** *(benchmarked and excluded from the live picker)*, and **Apple VideoToolbox ML** head-to-head on captured Xbox Series S GTA VI `1080p → 1440p` stills and moving gameplay sequences in **[`UPSCALER_BENCHMARK.md`](UPSCALER_BENCHMARK.md)** (complete metrics tables + 2×/3× pixel zoom comparison images).
+Compare **NVIDIA NIS (Directional)**, **Apple MetalFX Spatial**, **AMD FSR 1.0 (EASU + CAS)**, **Apple MetalFX Temporal** *(benchmarked and excluded from the live picker)*, and **Apple VideoToolbox ML** head-to-head on captured Xbox Series S GTA VI `1080p → 1440p` stills and moving gameplay sequences in **[`UPSCALER_BENCHMARK.md`](UPSCALER_BENCHMARK.md)** (complete metrics tables + 2×/3× pixel zoom comparison images).
 
 ---
 

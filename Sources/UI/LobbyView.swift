@@ -42,7 +42,7 @@ struct LobbyView: View {
                 Text("CastLight")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                Text("Zero-latency HDMI capture · MetalFX upscaling · ML & Optical-Flow frame generation")
+                Text("Low-latency HDMI capture · MetalFX upscaling · ML & Optical-Flow frame generation")
                     .font(.subheadline)
                     .foregroundStyle(CastTheme.secondaryText)
             }

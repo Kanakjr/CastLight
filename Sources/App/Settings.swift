@@ -54,7 +54,7 @@ enum UpscalerMode: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .off: "Off (Bilinear)"
         case .metalFXSpatial: "MetalFX Spatial"
-        case .fsr1: "AMD FSR 1.0 (EASU + RCAS)"
+        case .fsr1: "AMD FSR 1.0 EASU + CAS"
         case .nvidiaNIS: "NVIDIA NIS (Directional)"
         case .videoToolboxPlusMetalFX: "VideoToolbox ML + MetalFX"
         }
@@ -85,7 +85,7 @@ enum UpscaleQuickPreset: String, CaseIterable, Identifiable {
         case .nisBalanced: "Best text & clean walls"
         case .nisCrisp: "Max edge pop (~2.4 ms)"
         case .metalFXSpatial: "Gritty micro-detail"
-        case .fsr1Sharp: "Ringing-free RCAS 9"
+        case .fsr1Sharp: "Ringing-free CAS 9"
         case .vtML: "For ≤720p sources"
         case .offRaw: "Bilinear baseline"
         }

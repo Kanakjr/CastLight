@@ -50,7 +50,7 @@ struct DiagnosticsTests {
             p95LatencyMs: 17.8,
             droppedFrames: 0,
             frameGenStatus: "off",
-            upscaleStatus: "MetalFX 1920×1080→2560×1440 · RCAS 6",
+            upscaleStatus: "MetalFX 1920×1080→2560×1440 · CAS 6",
             audioBufferedMs: 8.0,
             audioDelayMs: 0,
             lumaSummary: "Limited 16–235",
