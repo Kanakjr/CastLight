@@ -83,9 +83,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     private var renderScheduled = false
     private var redrawRequested = false
     private var drawnSinceTick = false
-    private var presentInFlight = false
-    private var presentInFlightSince: CFTimeInterval = 0
-    private static let presentTimeout: CFTimeInterval = 0.05
+    private var presentGate = PresentGate()
     private var tickKey: LayoutKey?
     private var statusText = "-"
     private var rendered = 0
@@ -260,7 +258,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         colorTaggedEDR = nil
         view.framebufferOnly = true
         if let metalLayer = view.layer as? CAMetalLayer {
-            metalLayer.maximumDrawableCount = 2
+            metalLayer.maximumDrawableCount = 3
             metalLayer.displaySyncEnabled = true
         }
         view.preferredFramesPerSecond = 120
@@ -392,7 +390,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             lock.unlock()
             return false
         }
-        if presentInFlight, CACurrentMediaTime() - presentInFlightSince < Self.presentTimeout {
+        if !presentGate.canBegin(at: CACurrentMediaTime()) {
             renderScheduled = false
             lock.unlock()
             return false
@@ -414,27 +412,28 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         pending = nil
         redrawRequested = false
         let config = self.config, headroom = self.headroom
-        presentInFlight = true
-        presentInFlightSince = CACurrentMediaTime()
+        let token = presentGate.begin(at: CACurrentMediaTime())
+        let inFlight = presentGate.inFlight
         lock.unlock()
+        if let traceID = item?.traceID { frameTrace.inFlight(traceID, inFlight) }
 
         renderLock.lock()
         let shown = render(item, width: drawable.texture.width, height: drawable.texture.height,
                            edrDrawable: drawable.texture.pixelFormat == .rgba16Float,
                            config: config, headroom: headroom, at: CACurrentMediaTime(), force: true,
-                           presentedHook: { [weak self] in self?.presentDone() }) { drawable }
+                           presentedHook: { [weak self] in self?.presentDone(token) }) { drawable }
         renderLock.unlock()
 
         lock.lock()
-        if !shown { presentInFlight = false }
+        if !shown { presentGate.end(token) }
         if item != nil, shown { drawnSinceTick = true }
         lock.unlock()
         return true
     }
 
-    private func presentDone() {
+    private func presentDone(_ token: Int) {
         lock.lock()
-        presentInFlight = false
+        presentGate.end(token)
         let wake = (pending != nil || redrawRequested) && scheduleRenderLocked()
         lock.unlock()
         if wake { renderQueue.async { [weak self] in self?.drawArrivals() } }
@@ -800,10 +799,12 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             Self.whenPresented(drawable, cmd) { _ in presentedHook() }
         }
         cmd.present(drawable)
-        if item != nil {
-            cmd.addCompletedHandler { [timing] cb in
+        if let traceID = item?.traceID {
+            cmd.addCompletedHandler { [timing, frameTrace] cb in
                 timing.add(gpu: (cb.gpuEndTime - cb.gpuStartTime) * 1000, total: (CACurrentMediaTime() - encodeStart) * 1000)
+                frameTrace.gpu(traceID, start: cb.gpuStartTime, end: cb.gpuEndTime)
             }
+            frameTrace.committed(traceID, at: CACurrentMediaTime())
         }
         cmd.commit()
 

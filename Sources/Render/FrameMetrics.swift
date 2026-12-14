@@ -34,9 +34,7 @@ final class LumaMeter: @unchecked Sendable {
             self.lock.lock()
             self.window.append(h)
             if self.window.count > Self.windowSamples { self.window.removeFirst(self.window.count - Self.windowSamples) }
-            var total = [Int](repeating: 0, count: 256)
-            for w in self.window { for i in 0..<256 { total[i] += w[i] } }
-            self.lastSummary = "\(Self.rangeGuess(total)) (\(Self.describe(total)))"
+            self.lastSummary = Self.summary(self.window)
             self.lock.unlock()
         }
     }
@@ -44,11 +42,36 @@ final class LumaMeter: @unchecked Sendable {
     /// Waits for queued histogram work (tests).
     func waitUntilIdle() { queue.sync {} }
 
-    static func rangeGuess(_ h: [Int]) -> String {
+    /// Share of a sample's pixels at 0–7 or 247–255 that marks it as full-range evidence. Real full-range black or
+    /// white covers far more than this; a limited signal reaches it only on the odd frame.
+    static let extremeShare = 0.005
+
+    static func summary(_ samples: [[Int]]) -> String {
+        var total = [Int](repeating: 0, count: 256)
+        for s in samples { for i in 0..<256 { total[i] += s[i] } }
+        let extreme = samples.filter(isExtreme).count
+        return "\(rangeGuess(samples: samples)) (\(describe(total)), extremes in \(extreme)/\(samples.count) samples)"
+    }
+
+    static func isExtreme(_ h: [Int]) -> Bool {
+        let n = h.reduce(0, +)
+        guard n > 0 else { return false }
+        return Double(h[0...7].reduce(0, +) + h[247...255].reduce(0, +)) / Double(n) >= extremeShare
+    }
+
+    static func rangeGuess(_ h: [Int]) -> String { rangeGuess(samples: [h]) }
+
+    /// Full range needs pixels at 0–7 or 247–255 in most samples, not just in the pooled window: the live Xbox signal
+    /// is limited range (11–239 in a raw recording) yet the pooled window picked up a few 0/255 pixels from odd
+    /// frames, and the HUD read "Full 0–255". One or two such frames now can't decide the verdict.
+    static func rangeGuess(samples: [[Int]]) -> String {
+        var h = [Int](repeating: 0, count: 256)
+        for s in samples { for i in 0..<256 { h[i] += s[i] } }
         let total = h.reduce(0, +)
         guard total > 0 else { return "unknown" }
+        let extreme = samples.filter(isExtreme).count
+        if extreme * 2 > samples.count { return "Full 0–255" }
         func frac(_ r: ClosedRange<Int>) -> Double { Double(h[r].reduce(0, +)) / Double(total) }
-        if frac(0...7) + frac(247...255) > 0.001 { return "Full 0–255" }
         if frac(0...20) > 0.002 || frac(230...255) > 0.001 { return "Limited 16–235" }
         return "undetermined (no near-black or near-white yet)"
     }
