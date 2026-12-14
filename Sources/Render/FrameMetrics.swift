@@ -107,7 +107,9 @@ final class LumaMeter: @unchecked Sendable {
         let mx = h.lastIndex { $0 > 0 } ?? 255
         let below = 100.0 * Double(h[0..<16].reduce(0, +)) / Double(n)
         let above = 100.0 * Double(h[236...].reduce(0, +)) / Double(n)
-        return String(format: "min %d max %d <16 %.1f%% >235 %.1f%%", mn, mx, below, above)
+        let floor = 100.0 * Double(h[0...7].reduce(0, +)) / Double(n)
+        let ceiling = 100.0 * Double(h[247...].reduce(0, +)) / Double(n)
+        return String(format: "min %d max %d <16 %.1f%% >235 %.1f%% ≤7 %.2f%% ≥247 %.2f%%", mn, mx, below, above, floor, ceiling)
     }
 }
 

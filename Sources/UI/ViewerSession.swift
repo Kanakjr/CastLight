@@ -214,6 +214,7 @@ final class ViewerSession: ObservableObject {
         audioEngine.stop()
         frameGen?.reset()
         renderer?.cancelPendingCaptures()
+        if let dir = diagnostics?.sessionDir { renderer?.frameTrace.write(to: dir.appendingPathComponent("frames.csv")) }
         diagnostics?.finish()
         diagnostics = nil
         if let latencyActivity {

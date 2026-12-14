@@ -332,7 +332,7 @@ struct LobbyView: View {
     private var latencyHintText: String {
         var reasons: [String] = []
         if settings.preferredFPS < 59 { reasons.append("\(Int(settings.preferredFPS)) fps capture adds \(Int((1000.0 / max(1, settings.preferredFPS)).rounded())) ms") }
-        if settings.frameGenMode != .off { reasons.append("Frame Gen adds ~16 ms") }
+        if settings.frameGenMode != .off { reasons.append("Frame Gen adds ~25–35 ms") }
         if !settings.drawOnArrival { reasons.append("Vsync pacing adds up to 16 ms") }
         return reasons.joined(separator: " · ") + " — for responsive driving, use 1080p60 + Frame Gen Off."
     }

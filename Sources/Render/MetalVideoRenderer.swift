@@ -19,6 +19,8 @@ struct RenderInputFrame: @unchecked Sendable {
     let ptsNs: Int64
     let arrivedAt: CFTimeInterval
     let isGenerated: Bool
+    /// Assigned by the renderer on arrival (`FrameTrace`).
+    var traceID = -1
 }
 
 /// Zero-copy Metal + MetalFX + VideoToolbox ML video renderer.
@@ -332,7 +334,12 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     // MARK: Frame Ingestion
 
-    func enqueue(_ frame: RenderInputFrame) {
+    let frameTrace = FrameTrace()
+
+    func enqueue(_ incoming: RenderInputFrame) {
+        var frame = incoming
+        frame.traceID = frameTrace.arrived(generated: frame.isGenerated, ptsNs: frame.ptsNs, sourceAt: frame.arrivedAt,
+                                           at: CACurrentMediaTime())
         // Brightness meter and the HUD's pixel-format label describe the captured signal, so they only look at real
         // frames. Apple ML's generated frames are 420v with interpolation overshoot down to 0 and up to 255, which
         // made a limited-range 4:2:2 capture read "420v · Full 0–255".
@@ -355,7 +362,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         if paced {
             pacer.enqueue(frame, ptsNs: frame.ptsNs, at: now)
         } else {
-            if pending != nil { overwritten = 1 }
+            if let old = pending { overwritten = 1; frameTrace.dropped(old.traceID) }
             pending = frame
             wake = scheduleRenderLocked()
         }
@@ -780,7 +787,10 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         if let item {
             let arrivedAt = item.arrivedAt
             let isReal = !item.isGenerated
-            Self.whenPresented(drawable, cmd) { [pacing, timing] time in
+            let traceID = item.traceID
+            frameTrace.drawn(traceID, at: tickTime)
+            Self.whenPresented(drawable, cmd) { [pacing, timing, frameTrace] time in
+                frameTrace.presented(traceID, at: time)
                 pacing.presented(at: time, drawn: tickTime)
                 timing.addDisplayLatency((time - arrivedAt) * 1000)
                 if isReal { timing.addContentLatency((time - arrivedAt) * 1000) }
