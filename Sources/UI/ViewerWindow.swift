@@ -26,6 +26,7 @@ struct ViewerContainer: View {
             }
         }
         .onDisappear {
+            DisplayRefreshMatcher.shared.restore()
             session?.stop()
         }
         .navigationTitle(target.title)
@@ -100,9 +101,31 @@ struct ViewerView: View {
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { n in
                 if (n.object as? NSWindow) === ViewerWindowRef.current { isFullScreen = true }
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { n in
-                if (n.object as? NSWindow) === ViewerWindowRef.current { isFullScreen = false }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { n in
+                guard let w = n.object as? NSWindow, w === ViewerWindowRef.current else { return }
+                engageRefreshMatch(w)
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { n in
+                if (n.object as? NSWindow) === ViewerWindowRef.current {
+                    isFullScreen = false
+                    DisplayRefreshMatcher.shared.restore()
+                }
+            }
+            .onChange(of: settings.matchDisplayRefresh) { _, on in
+                if !on { DisplayRefreshMatcher.shared.restore() }
+                else if isFullScreen, let w = ViewerWindowRef.current { engageRefreshMatch(w) }
+            }
+            .onChange(of: session.contentFPS) { _, _ in
+                // The source may report its rate after the window is already fullscreen (e.g. startFullscreen).
+                if isFullScreen, DisplayRefreshMatcher.shared.switchedDisplay == nil, let w = ViewerWindowRef.current { engageRefreshMatch(w) }
+            }
+    }
+
+    private func engageRefreshMatch(_ window: NSWindow) {
+        guard settings.matchDisplayRefresh, session.contentFPS > 1 else { return }
+        if let msg = DisplayRefreshMatcher.shared.engage(window: window, contentFPS: session.contentFPS) {
+            session.showToast(msg)
+        }
     }
 
     private func pictureChangeModifiers<V: View>(_ view: V) -> some View {

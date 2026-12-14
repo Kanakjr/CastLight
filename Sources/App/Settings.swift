@@ -317,6 +317,9 @@ final class AppSettings: ObservableObject {
 
     // Window & HUD
     @AppStorage("startFullscreen") var startFullscreen = false
+    /// Fullscreen only: switch the display to an exact multiple of the video rate (e.g. 75 Hz → 60 Hz) so every frame
+    /// is shown for the same time. Reverted when leaving fullscreen, closing the viewer, or quitting.
+    @AppStorage("matchDisplayRefresh") var matchDisplayRefresh = true
     @AppStorage("showStats") var showStats = true
     @AppStorage("recordingCodec") var recordingCodec: RecordingCodec = .hevc
     @AppStorage("recordProcessedOutput") var recordProcessedOutput = true

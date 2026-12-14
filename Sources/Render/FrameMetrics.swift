@@ -139,7 +139,11 @@ final class PacingMeter: @unchecked Sendable {
     private var summary = "-"
     private var lastShownFPS: Double = 0
     private var lastInputFPS: Double = 0
+    private var lastShown = IntervalStats()
     private var totalDroppedCount = 0
+
+    /// Intervals between actual on-screen presents over the last window (mean, sd = judder, p95, max).
+    var shownIntervals: IntervalStats { lock.lock(); defer { lock.unlock() }; return lastShown }
 
     var current: String { lock.lock(); defer { lock.unlock() }; return summary }
     var fpsIn: Double { lock.lock(); defer { lock.unlock() }; return lastInputFPS }
@@ -182,6 +186,7 @@ final class PacingMeter: @unchecked Sendable {
 
         lastInputFPS = w.inputFPS
         lastShownFPS = w.shownFPS
+        lastShown = w.shown
         summary = w.summary
 
         window = PacingWindow()

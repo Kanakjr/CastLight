@@ -159,6 +159,7 @@ struct SettingsDrawer: View {
                             }
                             Slider(value: $settings.overscanPercent, in: 0...8, step: 0.5)
                             Toggle("Ambient letterbox glow", isOn: $settings.ambientBars)
+                            Toggle("Match display refresh in fullscreen (e.g. 75 → 60 Hz)", isOn: $settings.matchDisplayRefresh)
                             Toggle("Stats HUD (⌘I)", isOn: $showStats)
                         }
 

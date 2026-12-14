@@ -109,7 +109,8 @@ final class DiagnosticsRecorder: @unchecked Sendable {
         audioBufferedMs: Double,
         audioDelayMs: Double,
         lumaSummary: String,
-        settings: [String: Any]
+        settings: [String: Any],
+        extra: [String: Any] = [:]
     ) {
         queue.async {
             self.samplesCount += 1
@@ -122,7 +123,7 @@ final class DiagnosticsRecorder: @unchecked Sendable {
             self.lastLuma = lumaSummary
             self.lastSettings = settings
 
-            self.appendJSONLine([
+            var line: [String: Any] = [
                 "type": "sample",
                 "elapsedSec": (Date().timeIntervalSince(self.startTime) * 100).rounded() / 100,
                 "inputRes": inputRes,
@@ -141,7 +142,9 @@ final class DiagnosticsRecorder: @unchecked Sendable {
                 "audioBufferedMs": (audioBufferedMs * 10).rounded() / 10,
                 "audioDelayMs": audioDelayMs,
                 "settings": settings
-            ])
+            ]
+            line.merge(extra) { _, new in new }
+            self.appendJSONLine(line)
         }
     }
 
