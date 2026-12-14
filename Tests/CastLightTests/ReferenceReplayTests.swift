@@ -90,4 +90,99 @@ struct ReferenceReplayTests {
         #expect(report.ptsDeltaMaxMs < 17.0)
         #expect(report.repeatRatio > 0.40 && report.repeatRatio < 0.60)
     }
+
+    struct FrameGenReport: Codable {
+        let seconds: Double
+        let inputFrames: Int
+        let emitted: Int
+        let generated: Int
+        let outFPS: Double
+        let emitIntervalMeanMs: Double
+        let emitIntervalSdMs: Double
+        let emitIntervalP95Ms: Double
+        let realFrameDelayMeanMs: Double
+        let realFrameDelayP95Ms: Double
+        let mailboxDrops60HzPerSec: Double
+        let emptyVsyncs60HzPerSec: Double
+        let mailboxDrops75HzPerSec: Double
+        let inputMailboxDrops60HzPerSec: Double
+        let statuses: [String]
+    }
+
+    private final class EmitBox: @unchecked Sendable {
+        let lock = NSLock()
+        var emits: [(t: Double, generated: Bool, arrivedAt: Double)] = []
+        var inputs = 0
+        var inputArrivals: [Double] = []
+        var statuses: [String: Int] = [:]
+    }
+
+    /// Simulates a display that shows the newest frame at each vsync ("mailbox"): frames that arrive in the same
+    /// vsync interval as a later one are never seen.
+    static func mailbox(_ times: [Double], hz: Double) -> (drops: Int, empty: Int) {
+        guard let first = times.first, let last = times.last, last > first else { return (0, 0) }
+        let period = 1.0 / hz
+        var counts = [Int](repeating: 0, count: Int((last - first) / period) + 2)
+        for t in times { counts[Int((t - first) / period)] += 1 }
+        return (counts.reduce(0) { $0 + max(0, $1 - 1) }, counts.dropLast().filter { $0 == 0 }.count)
+    }
+
+    @Test func frameGenerationOnReference() async throws {
+        guard let url = Self.referenceURL else { return }
+        let seconds = Self.replaySeconds
+        let renderer = try MetalVideoRenderer()
+        let gen = FrameGenerator(renderer: renderer)
+        let modeName = ProcessInfo.processInfo.environment["CASTLIGHT_FRAMEGEN_MODE"] ?? "autoSmart"
+        gen.mode = FrameGenEngineMode(rawValue: modeName) ?? .autoSmart
+        gen.targetMode = .thirtyFPSOnly
+        let box = EmitBox()
+        gen.onEmit = { f, t in box.lock.withLock { box.emits.append((t, f.isGenerated, f.arrivedAt)) } }
+        let source = VideoFileSource(url: url)
+        source.onVideoFrame = { f in
+            box.lock.withLock { box.inputs += 1; box.inputArrivals.append(f.arrivedAt) }
+            gen.ingest(f)
+        }
+        source.start()
+        let start = Date()
+        while Date().timeIntervalSince(start) < seconds {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            let st = gen.status
+            box.lock.withLock { box.statuses[st, default: 0] += 1 }
+        }
+        source.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let (emits, inputs, statuses, inputArrivals) = box.lock.withLock { (box.emits, box.inputs, box.statuses, box.inputArrivals) }
+        // Skip the first 2 s (engine load / priming).
+        let t0 = (emits.first?.t ?? 0) + 2.0
+        let steady = emits.filter { $0.t >= t0 }
+        let times = steady.map(\.t)
+        let iv = IntervalStats(zip(times.dropFirst(), times).map { ($0 - $1) * 1000 })
+        let delays = steady.filter { !$0.generated }.map { ($0.t - $0.arrivedAt) * 1000 }.sorted()
+        let dur = max(0.001, (times.last ?? 0) - (times.first ?? 0))
+        let m60 = Self.mailbox(times, hz: 60), m75 = Self.mailbox(times, hz: 75)
+        let inputSteady = inputArrivals.filter { $0 >= t0 }
+        let mIn = Self.mailbox(inputSteady, hz: 60)
+        let inDur = max(0.001, (inputSteady.last ?? 0) - (inputSteady.first ?? 0))
+        let topStatuses = statuses.sorted { $0.value > $1.value }.prefix(6).map { "\($0.value)× \($0.key)" }
+        let report = FrameGenReport(
+            seconds: seconds, inputFrames: inputs, emitted: steady.count,
+            generated: steady.filter(\.generated).count,
+            outFPS: Double(steady.count) / dur,
+            emitIntervalMeanMs: iv.mean, emitIntervalSdMs: iv.sd, emitIntervalP95Ms: iv.p95,
+            realFrameDelayMeanMs: delays.isEmpty ? 0 : delays.reduce(0, +) / Double(delays.count),
+            realFrameDelayP95Ms: delays.isEmpty ? 0 : delays[Int(Double(delays.count - 1) * 0.95)],
+            mailboxDrops60HzPerSec: Double(m60.drops) / dur, emptyVsyncs60HzPerSec: Double(m60.empty) / dur,
+            mailboxDrops75HzPerSec: Double(m75.drops) / dur,
+            inputMailboxDrops60HzPerSec: Double(mIn.drops) / inDur,
+            statuses: Array(topStatuses)
+        )
+        Self.writeReport(report, name: "framegen-\(modeName)")
+        if let dir = ProcessInfo.processInfo.environment["CASTLIGHT_REPLAY_OUT"] {
+            var csv = "t,generated,arrivedAt\n"
+            for e in emits { csv += String(format: "%.6f,%d,%.6f\n", e.t, e.generated ? 1 : 0, e.arrivedAt) }
+            try? csv.write(toFile: dir + "/emits-\(modeName).csv", atomically: true, encoding: .utf8)
+        }
+        #expect(report.generated > 0)
+    }
 }

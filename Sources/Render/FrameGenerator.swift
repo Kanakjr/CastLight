@@ -6,14 +6,22 @@ import QuartzCore
 
 /// Unified 2x Frame Generation pipeline sitting between any `CaptureSource` and `MetalVideoRenderer`.
 ///
-/// Features:
-/// - **Smart 30-in-60 HDMI repeat detection**: Recognizes duplicated frames emitted when a 30 fps console game
-///   runs over a 60 Hz HDMI link (like GTA VI Quality Mode) and drops duplicates while holding the next real frame.
-/// - **Three real-time engines**:
-///   1. **Apple ML (`VTLowLatencyFrameInterpolation`)**: Works up to 1080p on Apple M4 (~4 ms at 720p, ~11.8 ms at 1080p).
-///   2. **MetalFX Optical Flow (`MTLFXFrameInterpolator` + GPU Pyramid Flow)**: Works at any resolution (including 2560×1440 @ 30→60 fps).
-///   3. **Fast Metal Optical Flow**: Bidirectional GPU warp synthesis (~2–3 ms) for 60→120 fps or low overhead.
+/// - **Cadence detection**: classifies the gaps between unique frames. A 30 fps console game over a 60 Hz HDMI link
+///   sends every frame twice (gaps of 2 source frames): only then does `thirtyFPSOnly` generate frames. Native 60 fps
+///   content (gaps of 1 frame, including menus that are mostly still) and still pictures are passed straight through.
+/// - **Clock-locked output**: a generated midpoint and the real frame after it are released at fixed offsets from the
+///   source frame's own capture-clock time (`D` and `D + 1 frame`), where `D` is the measured p90 time to produce a
+///   midpoint. Output therefore follows the HDMI 60 Hz clock instead of the jitter of the interpolation engine.
+/// - **Engines**: Apple ML `VTLowLatencyFrameInterpolation` (≤1080p, macOS 26) and the GPU optical-flow engine
+///   (any resolution; quality and fast variants).
 final class FrameGenerator: @unchecked Sendable {
+    enum Cadence: Equatable, Sendable {
+        case priming      // not enough unique frames yet
+        case native       // unique frames back to back (native 60 fps, or a mostly still menu animating at 60)
+        case gameLike     // unique frames every 2–3 source frames (30 or 20 fps game inside a 60 Hz signal)
+        case irregular    // anything else
+    }
+
     private let renderer: MetalVideoRenderer
     private let opticalFlow: OpticalFlowEngine?
     private let queue = DispatchQueue(label: "app.castlight.framegen", qos: .userInteractive)
@@ -30,20 +38,36 @@ final class FrameGenerator: @unchecked Sendable {
     private var _gameFPS: Double = 0
     private var _shownFPS: Double = 0
     private var _processMs: Double = 0
+    private var _cadence: Cadence = .priming
 
     // Queue-only state
     private var vtEngine: AnyObject?
     private var vtUnsupportedSize: (w: Int, h: Int)?
     private var previous: (frame: CapturedFrame, signature: [UInt8])?
     private var lastSignature: [UInt8]?
-    private var held: CapturedFrame?
-    private var holdGeneration = 0
-    private var intervalEMA: Double?
-    private var processEMA: Double?
-    private var sawRepeatsRecent = 0
+    private var uniqueGaps: [Double] = []          // seconds between recent unique frames, newest last
+    private var lastUniquePtsNs: Int64?
+    private var hostOffsets: [Double] = []         // arrivedAt − pts, for mapping the capture clock to host time
+    private var readyDelays: [Double] = []         // capture time → midpoint ready, recent samples
+    private var computeEMA: Double?
     private var uniqueWindow = 0
     private var generatedWindow = 0
     private var windowStart = CACurrentMediaTime()
+
+    // Frames scheduled on `releaseQueue` but not yet handed to the renderer (guarded by `holdLock`).
+    private var pending: [(id: Int, frame: RenderInputFrame)] = []
+    private var nextPendingID = 0
+
+    static let gapHistory = 12
+    static let stillAfter = 0.25
+
+    /// Observer for every frame handed to the renderer (tests and diagnostics measure output cadence with it).
+    var onEmit: (@Sendable (RenderInputFrame, CFTimeInterval) -> Void)?
+
+    private func emit(_ frame: RenderInputFrame) {
+        renderer.enqueue(frame)
+        onEmit?(frame, CACurrentMediaTime())
+    }
 
     init(renderer: MetalVideoRenderer) {
         self.renderer = renderer
@@ -75,6 +99,7 @@ final class FrameGenerator: @unchecked Sendable {
     var status: String { lock.lock(); defer { lock.unlock() }; return _status }
     var gameFPS: Double { lock.lock(); defer { lock.unlock() }; return _gameFPS }
     var processMs: Double { lock.lock(); defer { lock.unlock() }; return _processMs }
+    var cadence: Cadence { lock.lock(); defer { lock.unlock() }; return _cadence }
 
     func reset() {
         queue.async { [weak self] in self?.resetState(status: "reset") }
@@ -83,7 +108,7 @@ final class FrameGenerator: @unchecked Sendable {
     func ingest(_ frame: CapturedFrame) {
         let currentMode = mode
         guard currentMode != .off else {
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(frame.pixelBuffer), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
+            emit(RenderInputFrame(source: .pixelBuffer(frame.pixelBuffer), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
             setStatus("off", gameFPS: frame.nominalFPS, procMs: 0)
             return
         }
@@ -99,151 +124,201 @@ final class FrameGenerator: @unchecked Sendable {
     }
 
     private func resetState(status: String) {
-        flushHeld()
+        flushPending()
         previous = nil
         lastSignature = nil
-        intervalEMA = nil
-        processEMA = nil
-        sawRepeatsRecent = 0
+        uniqueGaps.removeAll()
+        lastUniquePtsNs = nil
+        hostOffsets.removeAll()
+        readyDelays.removeAll()
+        computeEMA = nil
+        lock.lock(); _cadence = .priming; lock.unlock()
         setStatus(status)
     }
 
-    private func flushHeld() {
-        let h: CapturedFrame? = holdLock.withLock {
-            holdGeneration += 1
-            let item = held
-            held = nil
-            return item
+    /// Hands every scheduled-but-unreleased frame to the renderer now, in order, and cancels their timers.
+    private func flushPending() {
+        let items: [RenderInputFrame] = holdLock.withLock {
+            let f = pending.map(\.frame)
+            pending.removeAll()
+            return f
         }
-        if let h {
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(h.pixelBuffer), ptsNs: h.ptsNs, arrivedAt: h.arrivedAt, isGenerated: false))
-        }
+        items.forEach(emit)
     }
 
-    private var hasScheduledHold: Bool {
-        holdLock.withLock { held != nil }
+    private var hasPending: Bool { holdLock.withLock { !pending.isEmpty } }
+
+    /// Releases `frame` on `releaseQueue` at host time `at` (immediately if that time has passed). Release order
+    /// always follows scheduling order.
+    private func schedule(_ frame: RenderInputFrame, at: CFTimeInterval) {
+        let id: Int = holdLock.withLock {
+            nextPendingID += 1
+            pending.append((nextPendingID, frame))
+            return nextPendingID
+        }
+        let delay = max(0, at - CACurrentMediaTime())
+        // Strict one-shot timer: `asyncAfter` may be coalesced by several ms, which shows up as output judder.
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: releaseQueue)
+        timer.schedule(deadline: .now() + delay, leeway: .microseconds(100))
+        timer.setEventHandler { [weak self, timer] in
+            timer.cancel()
+            guard let self else { return }
+            let ready: [RenderInputFrame] = self.holdLock.withLock {
+                guard let idx = self.pending.firstIndex(where: { $0.id == id }) else { return [] }
+                // Anything scheduled before this one goes out first (keeps order if timers fire together).
+                let out = self.pending[...idx].map(\.frame)
+                self.pending.removeFirst(idx + 1)
+                return out
+            }
+            ready.forEach(self.emit)
+        }
+        timer.resume()
     }
 
-    private func passThrough(_ frame: CapturedFrame, status: String) {
-        flushHeld()
-        previous = nil
-        setStatus(status)
-        renderer.enqueue(RenderInputFrame(source: .pixelBuffer(frame.pixelBuffer), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
+    private func passThrough(_ frame: CapturedFrame) {
+        flushPending()
+        emit(RenderInputFrame(source: .pixelBuffer(frame.pixelBuffer), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
+    }
+
+    /// Classifies recent unique-frame gaps (in seconds) for a signal with `framePeriod` seconds per source frame.
+    static func classify(gaps: [Double], framePeriod: Double) -> Cadence {
+        guard gaps.count >= 6, framePeriod > 0 else { return .priming }
+        var oneFrame = 0, twoOrThree = 0
+        for g in gaps {
+            let frames = g / framePeriod
+            if frames < 1.5 { oneFrame += 1 } else if frames < 3.5 { twoOrThree += 1 }
+        }
+        let n = Double(gaps.count)
+        if Double(oneFrame) / n >= 0.5 { return .native }
+        if Double(twoOrThree) / n >= 0.6, Double(oneFrame) / n <= 0.25 { return .gameLike }
+        return .irregular
+    }
+
+    private static func percentile(_ values: [Double], _ p: Double) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        return sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * p))]
+    }
+
+    private func updateWindow(unique: Bool, now: Double) {
+        if unique { uniqueWindow += 1 }
+        guard now - windowStart >= 1.0 else { return }
+        let gFPS = Double(uniqueWindow) / (now - windowStart)
+        let genFPS = Double(generatedWindow) / (now - windowStart)
+        lock.lock(); _gameFPS = gFPS; _shownFPS = gFPS + genFPS; lock.unlock()
+        uniqueWindow = 0; generatedWindow = 0; windowStart = now
     }
 
     private func processOnQueue(_ frame: CapturedFrame) {
         let currentMode = mode
         let currentTarget = targetMode
         guard currentMode != .off else {
-            passThrough(frame, status: "off"); return
+            passThrough(frame); setStatus("off"); return
         }
 
         let pb = frame.pixelBuffer
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        let framePeriod = 1.0 / (frame.nominalFPS > 1 ? frame.nominalFPS : 60)
+        let ptsSec = Double(frame.ptsNs) / 1_000_000_000.0
+        let now = CACurrentMediaTime()
+
+        // Capture clock → host clock: the smallest recent (arrival − pts) is the least-delayed delivery.
+        hostOffsets.append(frame.arrivedAt - ptsSec)
+        if hostOffsets.count > 120 { hostOffsets.removeFirst(hostOffsets.count - 120) }
+        let hostOffset = hostOffsets.min() ?? (frame.arrivedAt - ptsSec)
+
         let sig = Self.lumaSignature(pb)
 
-        // Detect repeated HDMI frames (30 fps game inside 60 Hz signal)
+        // Repeated HDMI frame (a 30 fps game sends each frame twice) or a still picture.
         if let last = lastSignature, Self.isSameFrame(last, sig) {
-            sawRepeatsRecent = min(30, sawRepeatsRecent + 2)
-            // Drop repeat while a real frame is already scheduled in `held`; otherwise pass still menus through!
-            if !hasScheduledHold {
-                renderer.enqueue(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
+            updateWindow(unique: false, now: now)
+            let sinceUnique = lastUniquePtsNs.map { Double(frame.ptsNs - $0) / 1_000_000_000.0 } ?? 0
+            if sinceUnique > Self.stillAfter {
+                setStatus("idle · still picture", gameFPS: 0, procMs: 0)
+            }
+            // The real frame is already scheduled to take this repeat's slot; otherwise show the repeat as is.
+            if !hasPending {
+                emit(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
             }
             return
         }
-        sawRepeatsRecent = max(0, sawRepeatsRecent - 1)
         lastSignature = sig
+        updateWindow(unique: true, now: now)
 
-        let now = CACurrentMediaTime()
-        uniqueWindow += 1
-        if now - windowStart >= 1.0 {
-            let gFPS = Double(uniqueWindow) / (now - windowStart)
-            let genFPS = Double(generatedWindow) / (now - windowStart)
-            lock.lock(); _gameFPS = gFPS; _shownFPS = gFPS + genFPS; lock.unlock()
-            uniqueWindow = 0; generatedWindow = 0; windowStart = now
+        if let lastPts = lastUniquePtsNs {
+            uniqueGaps.append(Double(frame.ptsNs - lastPts) / 1_000_000_000.0)
+            if uniqueGaps.count > Self.gapHistory { uniqueGaps.removeFirst(uniqueGaps.count - Self.gapHistory) }
         }
+        lastUniquePtsNs = frame.ptsNs
+        let cadence = Self.classify(gaps: uniqueGaps, framePeriod: framePeriod)
+        lock.lock(); _cadence = cadence; lock.unlock()
+        let medianGap = Self.percentile(uniqueGaps, 0.5)
+        let rate = medianGap > 0 ? 1 / medianGap : 0
 
         guard let prev = previous else {
             previous = (frame, sig)
-            flushHeld()
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
+            passThrough(frame)
+            setStatus("detecting cadence…")
             return
         }
-
-        let dt = Double(frame.ptsNs - prev.frame.ptsNs) / 1_000_000_000.0
+        let gap = Double(frame.ptsNs - prev.frame.ptsNs) / 1_000_000_000.0
         previous = (frame, sig)
 
-        guard dt > 0.004, dt < 0.12 else {
-            flushHeld()
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
-            return
-        }
-        intervalEMA = intervalEMA.map { $0 * 0.9 + dt * 0.1 } ?? dt
-        let interval = intervalEMA!
-
-        // In `thirtyFPSOnly` mode, bypass native 60 fps games (< 22 ms between unique frames) so we add 0 ms input lag.
-        if currentTarget == .thirtyFPSOnly && interval < 0.022 && sawRepeatsRecent == 0 {
-            flushHeld()
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
-            setStatus("bypassed (native \(Int((1 / interval).rounded())) fps)", gameFPS: 1.0 / interval, procMs: 0)
-            return
+        // Don't interpolate across a still period, a stall or a timestamp jump.
+        guard gap > 0.004, gap < 0.12 else {
+            passThrough(frame); return
         }
 
-        if let p = processEMA, p > interval * 0.85 {
-            flushHeld()
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
-            setStatus(String(format: "paused (%.0f ms > frame budget)", p * 1000))
-            processEMA = p * 0.95
+        switch (cadence, currentTarget) {
+        case (.priming, _):
+            passThrough(frame); setStatus("detecting cadence…"); return
+        case (.native, .thirtyFPSOnly):
+            passThrough(frame); setStatus(String(format: "bypassed · native %.0f fps", rate), gameFPS: rate, procMs: 0); return
+        case (.irregular, .thirtyFPSOnly):
+            passThrough(frame); setStatus(String(format: "bypassed · irregular cadence (%.0f fps)", rate), gameFPS: rate, procMs: 0); return
+        default:
+            break
+        }
+
+        // Too slow for this cadence: the queue would back up. Pass through and retry as the estimate decays.
+        if let c = computeEMA, c > medianGap * 0.85 {
+            passThrough(frame)
+            setStatus(String(format: "paused · %.0f ms > %.0f ms budget", c * 1000, medianGap * 850))
+            computeEMA = c * 0.95
             return
         }
 
         let resolvedEngine = resolveEngine(mode: currentMode, width: w, height: h)
         let t0 = CACurrentMediaTime()
-        let midSource = generateMidpoint(prev: prev.frame, curr: frame, engine: resolvedEngine, interval: interval)
-        let took = CACurrentMediaTime() - t0
+        let midSource = generateMidpoint(prev: prev.frame, curr: frame, engine: resolvedEngine, interval: gap)
+        let done = CACurrentMediaTime()
+        let took = done - t0
 
         guard let midSource else {
-            flushHeld()
-            renderer.enqueue(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false))
-            return
+            passThrough(frame); return
         }
-
-        // Flush any stale un-released previous frame right before emitting the next midpoint (not before compute,
-        // so the previous frame can release on its half-interval beat on `releaseQueue` while `generateMidpoint` runs).
-        flushHeld()
-
-        processEMA = processEMA.map { $0 * 0.9 + took * 0.1 } ?? took
+        computeEMA = computeEMA.map { $0 * 0.9 + took * 0.1 } ?? took
         generatedWindow += 1
 
+        // Clock-locked release: midpoint at capture time + D, real frame one slot later.
+        let captureHost = ptsSec + hostOffset
+        readyDelays.append(done - captureHost)
+        if readyDelays.count > 60 { readyDelays.removeFirst(readyDelays.count - 60) }
+        let budget = min(0.040, max(0.004, Self.percentile(readyDelays, 0.9) + 0.0015))
+        let slot = min(gap / 2, framePeriod)
+        let midAt = captureHost + budget
         let midPtsNs = prev.frame.ptsNs + (frame.ptsNs - prev.frame.ptsNs) / 2
-        renderer.enqueue(RenderInputFrame(source: midSource, ptsNs: midPtsNs, arrivedAt: frame.arrivedAt, isGenerated: true))
+        schedule(RenderInputFrame(source: midSource, ptsNs: midPtsNs, arrivedAt: frame.arrivedAt, isGenerated: true), at: midAt)
+        schedule(RenderInputFrame(source: .pixelBuffer(pb), ptsNs: frame.ptsNs, arrivedAt: frame.arrivedAt, isGenerated: false),
+                 at: max(midAt, done) + slot)
 
-        // Midpoints M_i and M_{i+1} emit one `interval` apart regardless of model compute time `took`, so scheduling
-        // the real frame `interval / 2` after M_i on `releaseQueue` gives even 60 fps pacing without `pending` collisions.
-        let halfDelay = min(0.030, max(0.004, interval * 0.5))
-        let gen: Int = holdLock.withLock {
-            held = frame
-            holdGeneration += 1
-            return holdGeneration
-        }
-        releaseQueue.asyncAfter(deadline: .now() + halfDelay) { [weak self] in
-            guard let self else { return }
-            let releaseFrame: CapturedFrame? = self.holdLock.withLock {
-                guard self.holdGeneration == gen, let h = self.held else { return nil }
-                self.held = nil
-                return h
-            }
-            if let h = releaseFrame {
-                self.renderer.enqueue(RenderInputFrame(source: .pixelBuffer(h.pixelBuffer), ptsNs: h.ptsNs, arrivedAt: h.arrivedAt, isGenerated: false))
-            }
-        }
-
-        let gameRate = 1.0 / interval
+        let gameRate = 1.0 / gap
         setStatus(
             String(format: "%@ · %.0f→%.0f fps · %.1f ms (+%.0f ms lag)",
-                   resolvedEngine.shortLabel, gameRate, gameRate * 2.0, (processEMA ?? took) * 1000, max(interval / 2.0, processEMA ?? took) * 1000),
-            gameFPS: gameRate,
-            procMs: (processEMA ?? took) * 1000
+                   resolvedEngine.shortLabel, rate > 0 ? rate : gameRate, (rate > 0 ? rate : gameRate) * 2.0,
+                   (computeEMA ?? took) * 1000, (budget + slot) * 1000),
+            gameFPS: rate > 0 ? rate : gameRate,
+            procMs: (computeEMA ?? took) * 1000
         )
     }
 
