@@ -4,6 +4,9 @@ Systematic evaluation of real-time and hardware upscaling pipelines integrated i
 
 All measurements, GPU timings, and Before/After images below were rendered through CastLight's real off-screen Metal pipeline (`convert → upscale → RCAS / Deband → 32BGRA` via [`MetalVideoRenderer`](Sources/Render/MetalVideoRenderer.swift)) against captured GTA VI Xbox Series S frames and sequential gameplay motion.
 
+> **Naming note:** "RCAS" in this report is CastLight's own sharpening pass. It uses AMD CAS's contrast-adaptive
+> amplitude on a 5-tap cross; it is not a port of FidelityFX RCAS. The app now calls it **CAS**. The numbers are unchanged.
+
 ---
 
 ## Executive Summary & Verdicts

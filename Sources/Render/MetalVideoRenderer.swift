@@ -549,7 +549,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             parts.append("Bilinear \(rawW)×\(rawH)")
         }
         if config.sharpness > 0 {
-            let sharpLabel = (upscaleActive && !preUpscaled && config.upscaler == .nvidiaNIS) ? "DirSharp" : "RCAS"
+            let sharpLabel = (upscaleActive && !preUpscaled && config.upscaler == .nvidiaNIS) ? "DirSharp" : "CAS"
             parts.append("\(sharpLabel) \(config.sharpness)")
         }
         if config.deband { parts.append("Deband") }
@@ -560,8 +560,8 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     private func makePresentParams(layout: LayoutGeometry, rgbWidth: Int, rgbHeight: Int,
                                    config: Config, peak: Float, edrDrawable: Bool,
-                                   ambientActive: Bool, skipRCAS: Bool = false) -> PresentParams {
-        let lobe = skipRCAS ? 0 : Self.sharpenLobe(sharpness: config.sharpness)
+                                   ambientActive: Bool, skipSharpen: Bool = false) -> PresentParams {
+        let lobe = skipSharpen ? 0 : Self.sharpenLobe(sharpness: config.sharpness)
         let threshold = config.deband ? Self.debandThreshold() : 0
         return PresentParams(
             uv: SIMD4(layout.uvScale.x, layout.uvScale.y, layout.uvOffset.x, layout.uvOffset.y),
@@ -675,7 +675,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         var params = makePresentParams(layout: layout, rgbWidth: rgb.width, rgbHeight: rgb.height,
                                        config: config, peak: peak, edrDrawable: edrDrawable,
                                        ambientActive: ambientSource != nil,
-                                       skipRCAS: metalFXActive && !preUpscaled && config.upscaler == .nvidiaNIS)
+                                       skipSharpen: metalFXActive && !preUpscaled && config.upscaler == .nvidiaNIS)
 
         let rawSource = rawTexture ?? rgb
 
@@ -1131,7 +1131,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let label: String
     }
 
-    /// Renders a single frame synchronously through the exact Metal GPU pipeline (`convert -> upscale -> RCAS/Deband/LUT`)
+    /// Renders a single frame synchronously through the exact Metal GPU pipeline (`convert -> upscale -> CAS/Deband/LUT`)
     /// into an off-screen `32BGRA` `CVPixelBuffer` for verification and benchmarking.
     /// Test hook: renders one frame into `layer` through the same path as the live view.
     @discardableResult
@@ -1190,7 +1190,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
             let params = makePresentParams(layout: layout, rgbWidth: rgb.width, rgbHeight: rgb.height,
                                            config: config, peak: 1, edrDrawable: false, ambientActive: false,
-                                           skipRCAS: upActive && config.upscaler == .nvidiaNIS)
+                                           skipSharpen: upActive && config.upscaler == .nvidiaNIS)
             guard encodeOffscreenPresent(into: outPB, source: source, ambientSource: nil,
                                          rawSource: rawTexture ?? rgb, params: params, cmd: cmd) != nil else {
                 return results

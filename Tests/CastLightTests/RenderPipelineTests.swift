@@ -95,7 +95,7 @@ struct RenderPipelineTests {
             for row in 0..<h {
                 let line = base + row * bpr
                 for col in 0..<w {
-                    // Alternating 2px diagonal checkerboard pattern (reveals bilinear attenuation vs EASU+RCAS recovery)
+                    // Alternating 2px diagonal checkerboard pattern (reveals bilinear attenuation vs EASU+CAS recovery)
                     let on = (((col + row) / 2) & 1) == 0
                     let v: UInt8 = on ? 220 : 40
                     let p = line + col * 4
