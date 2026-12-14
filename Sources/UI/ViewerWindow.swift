@@ -9,6 +9,8 @@ enum ViewerWindowRef {
 struct ViewerContainer: View {
     let target: ViewerLaunchTarget
     @State private var session: ViewerSession?
+    @State private var ownsSource = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         Group {
@@ -20,12 +22,21 @@ struct ViewerContainer: View {
         }
         .onAppear {
             if session == nil {
+                guard ViewerRegistry.claim(target.id) else {
+                    log("App", "Viewer for \(target.title) is already open; closing the duplicate window")
+                    dismiss()
+                    return
+                }
+                ownsSource = true
                 let s = ViewerSession(target: target)
                 session = s
                 s.start()
             }
         }
         .onDisappear {
+            guard ownsSource else { return }
+            ownsSource = false
+            ViewerRegistry.release(target.id)
             DisplayRefreshMatcher.shared.restore()
             session?.stop()
         }
