@@ -25,6 +25,22 @@ final class VideoFileSource: CaptureSource, @unchecked Sendable {
     private var videoDims: (Int, Int) = (1920, 1080)
     private var nextVideoSample: CMSampleBuffer?
     private var nextAudioSample: CMSampleBuffer?
+    /// Decoder output format: `yuvs` (4:2:2, same as the live UVC card) for 4:2:2 sources such as ProRes 422 reference
+    /// captures, `420v` for everything else (H.264/HEVC gameplay clips are 4:2:0 anyway).
+    private(set) var outputPixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
+    /// ProRes 422 family (Proxy, LT, 422, HQ) and uncompressed 4:2:2 store full-width-half chroma: decode them to 4:2:2.
+    static func preferredOutputFormat(codec: FourCharCode) -> OSType {
+        let fourCC: [FourCharCode] = [
+            kCMVideoCodecType_AppleProRes422HQ, kCMVideoCodecType_AppleProRes422, kCMVideoCodecType_AppleProRes422LT,
+            kCMVideoCodecType_AppleProRes422Proxy, kCMVideoCodecType_422YpCbCr8, kCMPixelFormat_422YpCbCr8_yuvs
+        ]
+        return fourCC.contains(codec) ? kCVPixelFormatType_422YpCbCr8_yuvs : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    }
+
+    static func formatLabel(_ f: OSType) -> String {
+        f == kCVPixelFormatType_422YpCbCr8_yuvs ? "yuvs" : "420v"
+    }
 
     init(url: URL) {
         self.url = url
@@ -68,6 +84,10 @@ final class VideoFileSource: CaptureSource, @unchecked Sendable {
         let rate = try await vTrack.load(.nominalFrameRate)
         let duration = try await asset.load(.duration)
         let aTracks = try await asset.loadTracks(withMediaType: .audio)
+        let formats = try await vTrack.load(.formatDescriptions)
+        if let codec = formats.first.map(CMFormatDescriptionGetMediaSubType) {
+            outputPixelFormat = Self.preferredOutputFormat(codec: codec)
+        }
 
         let fps = rate > 1 ? Double(rate) : 60.0
         nominalFPS = fps
@@ -75,7 +95,8 @@ final class VideoFileSource: CaptureSource, @unchecked Sendable {
         lastLoopDurationNs = max(16_666_667, Int64((CMTimeGetSeconds(duration) * 1_000_000_000.0).rounded()))
 
         try openReader(asset: asset, vTrack: vTrack, aTrack: aTracks.first)
-        onStateChange?(.running(width: videoDims.0, height: videoDims.1, fps: fps, format: "420v (Clip)"))
+        log("Capture", "Clip \(url.lastPathComponent): \(videoDims.0)×\(videoDims.1) @ \(String(format: "%.2f", fps)) fps, decoding to \(Self.formatLabel(outputPixelFormat))")
+        onStateChange?(.running(width: videoDims.0, height: videoDims.1, fps: fps, format: "\(Self.formatLabel(outputPixelFormat)) (Clip)"))
 
         queue.async { [weak self] in
             guard let self, !self.cancelled else { return }
@@ -95,8 +116,9 @@ final class VideoFileSource: CaptureSource, @unchecked Sendable {
         reader?.cancelReading()
         let r = try AVAssetReader(asset: asset)
         let vSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferMetalCompatibilityKey as String: true
+            kCVPixelBufferPixelFormatTypeKey as String: outputPixelFormat,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
         ]
         let vo = AVAssetReaderTrackOutput(track: vTrack, outputSettings: vSettings)
         vo.alwaysCopiesSampleData = false
