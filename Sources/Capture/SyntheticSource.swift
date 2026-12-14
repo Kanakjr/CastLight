@@ -9,7 +9,7 @@ import AppKit
 /// 4:2:2 vs 4:2:0 chroma, 30-in-60 repeat frame generation, LUTs, and audio lip-sync without a console.
 final class SyntheticSource: CaptureSource, @unchecked Sendable {
     var onVideoFrame: ((CapturedFrame) -> Void)?
-    var onAudioPCM: ((UnsafePointer<Float>, Int, Double, Int) -> Void)?
+    var onAudioPCM: ((UnsafePointer<Float>, Int, Double, Int, Int64) -> Void)?
     var onStateChange: ((CaptureSourceState) -> Void)?
 
     private let profile: SimulatorProfile
@@ -88,11 +88,11 @@ final class SyntheticSource: CaptureSource, @unchecked Sendable {
         ))
 
         // Emit synchronized audio tick every 1 second (on beat) + subtle low pad for lip-sync verification.
-        emitAudio(captureFPS: captureFPS, gameStep: gameStep, gameFPS: gameFPS, isRepeat: isRepeat)
+        emitAudio(captureFPS: captureFPS, gameStep: gameStep, gameFPS: gameFPS, isRepeat: isRepeat, ptsNs: ptsNs)
         frameIndex += 1
     }
 
-    private func emitAudio(captureFPS: Double, gameStep: Int, gameFPS: Double, isRepeat: Bool) {
+    private func emitAudio(captureFPS: Double, gameStep: Int, gameFPS: Double, isRepeat: Bool, ptsNs: Int64) {
         guard let onAudioPCM else { return }
         let sampleRate = 48_000.0
         let samples = Int((sampleRate / captureFPS).rounded())
@@ -110,7 +110,7 @@ final class SyntheticSource: CaptureSource, @unchecked Sendable {
         }
         audioScratch.withUnsafeBufferPointer { buf in
             if let base = buf.baseAddress {
-                onAudioPCM(base, samples, sampleRate, 2)
+                onAudioPCM(base, samples, sampleRate, 2, ptsNs)
             }
         }
     }

@@ -27,7 +27,9 @@ enum CaptureSourceState: Equatable {
 
 protocol CaptureSource: AnyObject {
     var onVideoFrame: ((CapturedFrame) -> Void)? { get set }
-    var onAudioPCM: ((_ data: UnsafePointer<Float>, _ frames: Int, _ sampleRate: Double, _ channels: Int) -> Void)? { get set }
+    /// Interleaved Float32 PCM. `ptsNs` is the presentation time of the first sample on the SAME media clock as
+    /// `CapturedFrame.ptsNs`, so recordings and A/V sync can line audio up against video exactly.
+    var onAudioPCM: ((_ data: UnsafePointer<Float>, _ frames: Int, _ sampleRate: Double, _ channels: Int, _ ptsNs: Int64) -> Void)? { get set }
     var onStateChange: ((CaptureSourceState) -> Void)? { get set }
     func start()
     func stop()
