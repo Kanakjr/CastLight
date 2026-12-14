@@ -27,17 +27,23 @@ next to it). Setup: Xbox Series S → UGREEN 15389 → Mac mini M4 → BenQ GW27
 
 ### Part 1 status
 
+Unit tests: 53 pass. Live check on 2026-12-15 (installed build, Xbox Series S live and the reference clip, fullscreen on the BenQ).
+
 | # | Status | Commit | What was checked |
 |---|---|---|---|
-| 1 | Done | `db489a0` | Reference clip plays as `yuvs` at 59.8 fps with 50.1% repeats (live card: ~51%); unit test checks format, luma within ±1 and 16.67 ms deltas |
-| 2 | Done | `417258b` | Mode picker chooses 2560×1440 @ 60 Hz (mode 39) from the BenQ list; app-only switch on entering fullscreen, restored on exit/close; `presentJitterMs` and `displayHz` now in metrics |
-| 3 | Done | `a929f4c` | Cadence classifier (native / 30-in-60 / irregular / still). Reference replay, Apple ML: emit sd 3.3 → 1.9 ms, missed refreshes at 60 Hz 5.8 → 0.5 /s, real-frame delay p95 49 → 45 ms; native 60 and still menus bypassed |
-| 4 | Done | `531c18b` | Delay = real-frame video latency − output latency (BenQ speakers report 19.2 ms) − 12 ms cushion + trim; Bluetooth never pushed negative |
-| 5 | Done | `6837cae` | Blank first frame + limited video → "Limited 16–235, min 13"; rolling window forgets old content; reference overshoot (0.3% below 16) stays Limited |
-| 6 | Done (bug confirmed) | `4887898` | New test fails on the old code (generated texture overwritten by the next capture) and passes now; optical flow uses a 3-texture ring |
-| 7 | Done | `5672e18` | 12 notifications in 240 ms → 1 rescan; log names what changed. No device flapped in a 90 s watch today (audio: UGREEN 15389, Audio Array AM-C28, BenQ GW2790QT); the new log line will name it if it returns |
-| 8 | Done | `bba9637` | Viewer identity = source (`uvc:<id>`, `file:<path>`, `sim:<profile>`), plus a one-viewer-per-source registry |
-| 9 | Done | this commit | "Zero-latency" → measured numbers; "RCAS" → CAS (benchmark report keeps its labels with a note); unused `fill_uniform_depth` kernel removed |
+| 1 | Done | `db489a0` | Reference clip plays as `yuvs`, detected as a 30 fps game (HUD and log); 59.8 fps with 50.1% repeats in the replay test |
+| 2 | Done | `417258b` | Live, fullscreen: log "75 Hz → 60 Hz … app-only", restored to 75 Hz on close. Live Xbox, frame gen off at 60 Hz: 60 in → 60 out, presents every 16.68 ms, ~0.5 drops/s, 19–32 ms latency. No same-session 75 Hz live baseline yet |
+| 3 | Partial | `a929f4c` | Cadence detection works live (menu and gameplay → "30 game", Apple ML 30→60). Offline replay: emit sd 3.3 → 1.9 ms, 60 Hz misses 5.8 → 0.5/s. Live at 60 Hz fullscreen: 51–59 fps out, ~5 drops/s, present jitter 2–6 ms, real-frame latency 45–65 ms. Better than before (48–58 at 75 Hz) but not the "steady 60" target |
+| 4 | Done, sync not yet heard | `531c18b` | Live delay follows the formula: e.g. video 62 − output 19 − 12 = 30 ms applied (BenQ speakers report 19.2 ms). A clap/gunshot check by ear is still to do |
+| 5 | Partial | `6837cae`, `5b0c01c` | Clip: "Limited 16–235 (min 14 max 236)". `5b0c01c` stops sampling ML-generated frames and fixes the "420v" label. Live console still reads "Full 0–255 (min 0 max 255, <16 0.3%)" from real frames: open — measure where the 0–7/247–255 pixels come from before changing the threshold |
+| 6 | Done (bug confirmed) | `4887898` | Test fails on the old code and passes now; no visual check beyond normal play |
+| 7 | Done | `5672e18` | Live: 37 log lines in 6 min, one device line. No flapping seen in a 90 s watch |
+| 8 | Done | `bba9637` | Live: two rapid clicks on Launch → one viewer window, one capture session |
+| 9 | Done | `cd85315` | Lobby says "Low-latency"; HUD says "CAS 5"; dead kernel removed; README latency now uses the live numbers |
+
+New issue found in the live check:
+
+- **Clip playback runs at half rate in fullscreen.** The reference clip shows 30 fps at 60 Hz (40 at 75 Hz), with presents exactly two refreshes apart, with frame gen on *or off*. Live capture on the same build is 60/60, so this is the clip source (likely its 8 ms polling pump delivering bunched frames against an exact 60 Hz refresh), not the renderer. Until fixed, in-app clip playback can't be used to judge pacing.
 
 ## Part 2 — Improvements (after the bugs, in order)
 

@@ -117,13 +117,13 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 
 ### Low Latency & 2× Frame Generation
 - **Draw-on-arrival scanout** with `framebufferOnly = true`, `maximumDrawableCount = 2`, and `ProcessInfo.beginActivity([.userInteractive, .latencyCritical])` to prevent App Nap throttling.
-- **Measured latency** (capture arrival → on screen, inside the app; HDMI, USB and the panel add to this): about **20 ms** with frame generation off and **40–47 ms** with it on (the real frame is held back so the generated midpoint can be shown first).
+- **Measured latency** (capture arrival → on screen, inside the app, live Xbox in fullscreen at 60 Hz; HDMI, USB and the panel add to this): **19–32 ms** with frame generation off and **45–65 ms** with it on (the real frame is held back so the generated midpoint can be shown first).
 - **Display refresh matching**: in fullscreen, a 75 Hz monitor is switched to 60 Hz for this app only (reverts on exit), so 60 fps video isn't shown with an uneven 1-1-1-2 refresh cadence. Toggle in Settings.
 - **2× Frame Generation (`⌘G`)**:
   - **Cadence detection**: classifies the last 12 unique-frame gaps as native 60, 30-in-60 game, irregular or still picture, so native 60 fps content and menus are bypassed instead of "doubled" and the status line says why.
   - **Apple ML (`VTLowLatencyFrameInterpolation`)**: Neural Engine interpolation at `≤1080p` on macOS 26+.
   - **GPU Pyramidal Optical Flow (`OpticalFlowEngine`)**: 4-level Metal compute bidirectional occlusion-aware synthesis for `1440p` or high-FPS modes.
-  - **Even output clock**: midpoint and real frames are released on strict timers locked to the capture clock (latency budget from the measured p90 generation time), so output stays at an even 16.7 ms on the reference clip (interval sd 1.9 ms, 0.5 missed refreshes/s at 60 Hz).
+  - **Even output clock**: midpoint and real frames are released on strict timers locked to the capture clock (latency budget from the measured p90 generation time). In an offline replay of the reference clip this gives interval sd 1.9 ms and 0.5 missed refreshes/s at 60 Hz; live on the Xbox at 60 Hz fullscreen it currently delivers 51–59 fps with about 5 missed refreshes/s.
 
 ### Controls, Simulation & Diagnostics
 
