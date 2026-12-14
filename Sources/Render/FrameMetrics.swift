@@ -2,12 +2,20 @@ import Foundation
 import CoreVideo
 import QuartzCore
 
-/// Luma range diagnostic meter: samples a sparse grid every 120 frames to detect whether the
-/// HDMI capture source is Limited (16–235) or Full (0–255) range.
+/// Luma range diagnostic meter: samples a sparse grid every 120 frames to tell whether the HDMI source is Limited
+/// (16–235) or Full (0–255) range.
+///
+/// - Ignores the first 30 frames: capture cards often deliver a blank (all-zero) first frame, which used to stay in a
+///   whole-session histogram forever and made limited-range video read "Full 0–255, min 0, 50% below 16".
+/// - Judges a rolling window of the last 15 samples (~30 s at 60 fps) instead of the whole session.
+/// - Limited-range video legitimately overshoots to ~12–238 (the reference capture spans 12.5–238.2), so only values
+///   below 8 or above 246 count as evidence of full range.
 final class LumaMeter: @unchecked Sendable {
     static let every = 120
+    static let warmupFrames = 30
+    static let windowSamples = 15
     private var frames = 0
-    private var session = [Int](repeating: 0, count: 256)
+    private var window: [[Int]] = []
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "app.castlight.lumameter", qos: .utility)
     private var lastSummary = "pending"
@@ -19,25 +27,30 @@ final class LumaMeter: @unchecked Sendable {
 
     func sample(_ pb: CVPixelBuffer) {
         frames += 1
-        guard frames % Self.every == 1 else { return }
+        guard frames > Self.warmupFrames, (frames - Self.warmupFrames) % Self.every == 1 else { return }
         // Run histogram off the high-priority capture thread.
         queue.async { [weak self] in
             guard let self, let h = Self.histogram(pb) else { return }
             self.lock.lock()
-            for i in 0..<256 { self.session[i] += h[i] }
-            let desc = Self.describe(self.session)
-            let guessed = Self.rangeGuess(self.session)
-            self.lastSummary = "\(guessed) (\(desc))"
+            self.window.append(h)
+            if self.window.count > Self.windowSamples { self.window.removeFirst(self.window.count - Self.windowSamples) }
+            var total = [Int](repeating: 0, count: 256)
+            for w in self.window { for i in 0..<256 { total[i] += w[i] } }
+            self.lastSummary = "\(Self.rangeGuess(total)) (\(Self.describe(total)))"
             self.lock.unlock()
         }
     }
 
+    /// Waits for queued histogram work (tests).
+    func waitUntilIdle() { queue.sync {} }
+
     static func rangeGuess(_ h: [Int]) -> String {
         let total = h.reduce(0, +)
         guard total > 0 else { return "unknown" }
-        let below = Double(h[0..<16].reduce(0, +)) / Double(total)
-        let above = Double(h[236...].reduce(0, +)) / Double(total)
-        return (below > 0.005 || above > 0.005) ? "Full 0–255" : "Limited 16–235"
+        func frac(_ r: ClosedRange<Int>) -> Double { Double(h[r].reduce(0, +)) / Double(total) }
+        if frac(0...7) + frac(247...255) > 0.001 { return "Full 0–255" }
+        if frac(0...20) > 0.002 || frac(230...255) > 0.001 { return "Limited 16–235" }
+        return "undetermined (no near-black or near-white yet)"
     }
 
     static func histogram(_ pb: CVPixelBuffer, step: Int = 4) -> [Int]? {

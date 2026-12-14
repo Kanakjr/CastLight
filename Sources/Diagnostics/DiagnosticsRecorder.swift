@@ -56,6 +56,8 @@ final class DiagnosticsRecorder: @unchecked Sendable {
     init(sourceTitle: String, snapshotIntervalSec: Double = 30.0, maxAutoSnapshots: Int = 12) {
         self.snapshotIntervalSec = max(5.0, snapshotIntervalSec)
         self.maxAutoSnapshots = max(1, maxAutoSnapshots)
+        // First automatic before/after pair 3 s in, not on the capture card's blank or settling first frames.
+        self.lastAutoSnapshotAt = Date().addingTimeInterval(-self.snapshotIntervalSec + 3)
 
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
