@@ -42,24 +42,57 @@ final class CaptureDeviceManager: ObservableObject {
 
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
+    /// Hot-plug notifications arrive in bursts (and some audio devices, e.g. Bluetooth or display audio, reconnect
+    /// repeatedly). They are coalesced, and only real changes to the device lists are logged and published.
+    static let debounceSeconds = 0.4
+    private var pendingRefresh: Task<Void, Never>?
+    private var pendingEvents: [String] = []
+    private var quietEvents: [String: Int] = [:]
+    private var quietSince = Date()
+    private var hasRefreshed = false
+    /// Number of device rescans so far (tests).
+    private(set) var refreshCount = 0
+
     init() {
-        refresh()
+        refresh(reason: "startup")
         let nc = NotificationCenter.default
-        observers = [
-            nc.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refresh() }
-            },
-            nc.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refresh() }
+        func observe(_ name: Notification.Name, _ verb: String) -> NSObjectProtocol {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                let dev = n.object as? AVCaptureDevice
+                let label = dev.map { "\($0.localizedName) [\($0.hasMediaType(.video) ? "video" : "audio")]" } ?? "unknown device"
+                Task { @MainActor [weak self] in self?.deviceEvent("\(verb) \(label)") }
             }
+        }
+        observers = [
+            observe(AVCaptureDevice.wasConnectedNotification, "connected"),
+            observe(AVCaptureDevice.wasDisconnectedNotification, "disconnected")
         ]
+    }
+
+    private func deviceEvent(_ event: String) {
+        pendingEvents.append(event)
+        pendingRefresh?.cancel()
+        pendingRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.debounceSeconds * 1e9))
+            guard !Task.isCancelled, let self else { return }
+            let events = self.pendingEvents
+            self.pendingEvents.removeAll()
+            self.refresh(reason: events.joined(separator: ", "))
+        }
+    }
+
+    /// Names added to / removed from a device list.
+    nonisolated static func diff(old: [String], new: [String]) -> (added: [String], removed: [String]) {
+        let o = Set(old), n = Set(new)
+        return (new.filter { !o.contains($0) }, old.filter { !n.contains($0) })
     }
 
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
-    func refresh() {
+    func refresh(reason: String = "manual") {
+        refreshCount += 1
         let videoTypes: [AVCaptureDevice.DeviceType] = [.external, .builtInWideAngleCamera, .continuityCamera]
         let vDiscovery = AVCaptureDevice.DiscoverySession(deviceTypes: videoTypes, mediaType: .video, position: .unspecified)
         var vList: [CaptureVideoDeviceInfo] = []
@@ -76,12 +109,17 @@ final class CaptureDeviceManager: ObservableObject {
         }
         // Prefer external UVC capture cards at the top.
         vList.sort { ($0.isExternal ? 0 : 1, $0.name) < ($1.isExternal ? 0 : 1, $1.name) }
-        videoDevices = vList
 
         let aDiscovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified)
-        audioDevices = aDiscovery.devices.map {
+        let aList = aDiscovery.devices.map {
             CaptureAudioDeviceInfo(id: $0.uniqueID, name: $0.localizedName, modelID: $0.modelID)
         }
+
+        let vDiff = Self.diff(old: videoDevices.map(\.name), new: vList.map(\.name))
+        let aDiff = Self.diff(old: audioDevices.map(\.name), new: aList.map(\.name))
+        let changed = vList != videoDevices || aList != audioDevices
+        if vList != videoDevices { videoDevices = vList }   // don't re-render the lobby for no-op refreshes
+        if aList != audioDevices { audioDevices = aList }
 
         // Auto-select external capture card + matching audio device when settings are empty or disconnected.
         let settings = AppSettings.shared
@@ -96,7 +134,36 @@ final class CaptureDeviceManager: ObservableObject {
                 settings.selectedAudioDeviceID = match.id
             }
         }
-        log("Capture", "Refreshed devices: \(videoDevices.count) video (\(videoDevices.map(\.name).joined(separator: ", "))), \(audioDevices.count) audio")
+        logRefresh(reason: reason, changed: changed, vDiff: vDiff, aDiff: aDiff)
+    }
+
+    private func logRefresh(reason: String, changed: Bool, vDiff: (added: [String], removed: [String]),
+                            aDiff: (added: [String], removed: [String])) {
+        let summary = "\(videoDevices.count) video (\(videoDevices.map(\.name).joined(separator: ", "))), "
+            + "\(audioDevices.count) audio (\(audioDevices.map(\.name).joined(separator: ", ")))"
+        if !hasRefreshed || reason == "manual" {
+            hasRefreshed = true
+            log("Capture", "Devices: \(summary)")
+            return
+        }
+        if changed {
+            var parts: [String] = []
+            if !vDiff.added.isEmpty { parts.append("+video " + vDiff.added.joined(separator: ", ")) }
+            if !vDiff.removed.isEmpty { parts.append("−video " + vDiff.removed.joined(separator: ", ")) }
+            if !aDiff.added.isEmpty { parts.append("+audio " + aDiff.added.joined(separator: ", ")) }
+            if !aDiff.removed.isEmpty { parts.append("−audio " + aDiff.removed.joined(separator: ", ")) }
+            log("Capture", "Devices changed (\(parts.isEmpty ? "same names, new IDs/formats" : parts.joined(separator: "; "))) → \(summary)")
+            return
+        }
+        // Notification without any change to what we list (a device that blipped, or one we don't list).
+        // Log at most once a minute, with counts, instead of a line per event.
+        quietEvents[reason, default: 0] += 1
+        if Date().timeIntervalSince(quietSince) >= 60 {
+            let list = quietEvents.sorted { $0.value > $1.value }.map { "\($0.key) ×\($0.value)" }.joined(separator: "; ")
+            log("Capture", "Device notifications with no change in the last minute: \(list)")
+            quietEvents.removeAll()
+            quietSince = Date()
+        }
     }
 
     func matchAudioDevice(for video: CaptureVideoDeviceInfo) -> CaptureAudioDeviceInfo? {
