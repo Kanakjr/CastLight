@@ -122,15 +122,16 @@ final class ViewerSession: ObservableObject {
             frameGen?.ingest(frame)
         }
 
-        source.onAudioPCM = { [weak self] ptr, frames, sampleRate, _ in
+        source.onAudioPCM = { [weak self] ptr, frames, sampleRate, _, ptsNs in
             guard let self else { return }
             self.audioEngine.enqueue(samples: ptr, frameCount: frames, sampleRate: sampleRate)
             self.recStateLock.lock()
             let rec = self._recordingActive
             self.recStateLock.unlock()
             if rec {
+                // Same media clock as CapturedFrame.ptsNs (previously CACurrentMediaTime(), which put audio days off).
                 let arr = Array(UnsafeBufferPointer(start: ptr, count: frames * 2))
-                self.recorder.appendAudio(interleavedStereo: arr, sampleRate: sampleRate, ptsSeconds: CACurrentMediaTime())
+                self.recorder.appendAudio(interleavedStereo: arr, sampleRate: sampleRate, ptsSeconds: Double(ptsNs) / 1_000_000_000.0)
             }
         }
 
@@ -342,10 +343,17 @@ final class ViewerSession: ObservableObject {
         if isRecording {
             recStateLock.lock(); _recordingActive = false; recStateLock.unlock()
             renderer?.onRecordingFrame = nil
+            renderer?.recordingSize = nil
             isRecording = false
-            recorder.stopRecording { [weak self] url in
+            recorder.stopRecording { [weak self] result in
                 Task { @MainActor [weak self] in
-                    if let url { self?.showToast("Recording saved: \(url.lastPathComponent)") }
+                    switch result {
+                    case .success(let r):
+                        self?.showToast(String(format: "Recording saved: %@ (%d frames, %d dropped, %.1f s)",
+                                               r.url.lastPathComponent, r.framesWritten, r.droppedTotal, r.durationSeconds))
+                    case .failure(let err):
+                        self?.showToast(err.localizedDescription)
+                    }
                 }
             }
         } else {
@@ -356,13 +364,27 @@ final class ViewerSession: ObservableObject {
             let outW = s.recordProcessedOutput ? max(640, drawDims.0) : w
             let outH = s.recordProcessedOutput ? max(360, drawDims.1) : h
             recordProcessed = s.recordProcessedOutput
+            var meta = settingsSnapshot()
+            meta["mode"] = s.recordProcessedOutput ? "processed" : "raw"
+            meta["source"] = target.title
+            meta["inputResolution"] = "\(dims.0)×\(dims.1)"
+            meta["pixelFormat"] = renderer?.pixelFormatName ?? "-"
+            meta["appVersion"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
+            recorder.onFailure = { [weak self] msg in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRecording else { return }
+                    self.showToast("Recording error: \(msg)")
+                    self.toggleRecording()
+                }
+            }
 
-            recorder.startRecording(width: outW, height: outH, codec: s.recordingCodec) { [weak self] result in
+            recorder.startRecording(width: outW, height: outH, codec: s.recordingCodec, metadata: meta) { [weak self] result in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     switch result {
                     case .success(let url):
                         if self.recordProcessed {
+                            self.renderer?.recordingSize = (outW, outH)
                             self.renderer?.onRecordingFrame = { [weak self] pb, pts in
                                 self?.recorder.appendVideo(pixelBuffer: pb, ptsSeconds: pts)
                             }

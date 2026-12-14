@@ -141,6 +141,13 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     var pixelFormatName: String { lock.lock(); defer { lock.unlock() }; return currentPixelFormatName }
     var onFrameSize: ((Int, Int) -> Void)?
     var onRecordingFrame: ((CVPixelBuffer, Double) -> Void)?
+    /// Fixed output size for processed recordings (set for the duration of a recording). When nil, recordings follow
+    /// the drawable size, which breaks AVAssetWriter if the window is resized mid-recording.
+    var recordingSize: (Int, Int)? {
+        get { lock.lock(); defer { lock.unlock() }; return _recordingSize }
+        set { lock.lock(); _recordingSize = newValue; lock.unlock() }
+    }
+    private var _recordingSize: (Int, Int)?
 
     // MARK: GPU state (guarded by `renderLock`)
     private let renderLock = NSLock()
@@ -687,8 +694,9 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let outH = drawable.texture.height
 
         // Optional processed recording tap
+        let recSize = recordingSize ?? (outW, outH)
         if let item, let recCB = onRecordingFrame,
-           let recPB = makeOffscreenPixelBuffer(pool: &recordingPool, poolSize: &recordingPoolSize, minCount: 6, width: outW, height: outH),
+           let recPB = makeOffscreenPixelBuffer(pool: &recordingPool, poolSize: &recordingPoolSize, minCount: 6, width: recSize.0, height: recSize.1),
            let recTex = encodeOffscreenPresent(into: recPB, source: source, ambientSource: ambientSource,
                                                rawSource: rawSource, params: sdrParams, cmd: cmd) {
             let ptsSec = Double(item.ptsNs) / 1_000_000_000.0

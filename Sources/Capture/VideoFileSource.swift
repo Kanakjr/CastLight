@@ -8,7 +8,7 @@ import QuartzCore
 /// CastLight render, upscaling, LUT, frame-generation, and audio pipeline.
 final class VideoFileSource: CaptureSource, @unchecked Sendable {
     var onVideoFrame: ((CapturedFrame) -> Void)?
-    var onAudioPCM: ((UnsafePointer<Float>, Int, Double, Int) -> Void)?
+    var onAudioPCM: ((UnsafePointer<Float>, Int, Double, Int, Int64) -> Void)?
     var onStateChange: ((CaptureSourceState) -> Void)?
 
     private let url: URL
@@ -172,6 +172,8 @@ final class VideoFileSource: CaptureSource, @unchecked Sendable {
         guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &len, dataPointerOut: &ptr) == noErr,
               let ptr else { return }
         let floats = UnsafeRawPointer(ptr).assumingMemoryBound(to: Float.self)
-        onAudioPCM(floats, frames, 48_000, 2)
+        let ptsSec = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb))
+        let ptsNs = totalPtsOffsetNs + Int64((ptsSec * 1_000_000_000.0).rounded())
+        onAudioPCM(floats, frames, 48_000, 2, ptsNs)
     }
 }

@@ -7,7 +7,7 @@ import QuartzCore
 /// Zero-buffer UVC capture source using `AVCaptureSession` with `alwaysDiscardsLateVideoFrames = true`.
 final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     var onVideoFrame: ((CapturedFrame) -> Void)?
-    var onAudioPCM: ((UnsafePointer<Float>, Int, Double, Int) -> Void)?
+    var onAudioPCM: ((UnsafePointer<Float>, Int, Double, Int, Int64) -> Void)?
     var onStateChange: ((CaptureSourceState) -> Void)?
 
     private let videoDeviceID: String
@@ -24,7 +24,10 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
     private var session: AVCaptureSession?
     private var activeFPS: Double = 60
     private var activeLabel: String = "UVC"
+    /// First host-clock timestamp seen on EITHER the video or audio output. Video and audio PTS are both reported
+    /// relative to it so they share one media clock (AVCaptureSession stamps both outputs with the host clock).
     private var startHostTimeNs: Int64?
+    private let clockLock = NSLock()
     private var loggedFirstFrame = false
     private var cancelled = false
 
@@ -45,7 +48,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
     func start() {
         cancelled = false
         loggedFirstFrame = false
-        startHostTimeNs = nil
+        clockLock.withLock { startHostTimeNs = nil }
         onStateChange?(.requestingPermissions)
         Task {
             let vAuth = await requestAccess(for: .video)
@@ -275,9 +278,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
             }
             let now = CACurrentMediaTime()
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            let ptsNs = Int64((CMTimeGetSeconds(pts) * 1_000_000_000.0).rounded())
-            if startHostTimeNs == nil { startHostTimeNs = ptsNs }
-            let relNs = ptsNs - (startHostTimeNs ?? ptsNs)
+            let relNs = mediaClockNs(pts)
             onVideoFrame?(CapturedFrame(
                 pixelBuffer: pb,
                 ptsNs: relNs,
@@ -290,8 +291,18 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
         }
     }
 
+    /// Converts a host-clock `CMTime` into nanoseconds relative to the session's shared start time.
+    private func mediaClockNs(_ t: CMTime) -> Int64 {
+        let ns = Int64((CMTimeGetSeconds(t) * 1_000_000_000.0).rounded())
+        return clockLock.withLock {
+            if startHostTimeNs == nil { startHostTimeNs = ns }
+            return ns - (startHostTimeNs ?? ns)
+        }
+    }
+
     private func handleAudioSampleBuffer(_ sb: CMSampleBuffer) {
         guard let onAudioPCM else { return }
+        let ptsNs = mediaClockNs(CMSampleBufferGetPresentationTimeStamp(sb))
         guard let fmtDesc = CMSampleBufferGetFormatDescription(sb),
               let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else { return }
         let asbd = asbdPtr.pointee
@@ -330,7 +341,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
         if isFloat && !isNonInterleaved, let data = list[0].mData {
             let src = data.assumingMemoryBound(to: Float.self)
             if ch == 2 {
-                onAudioPCM(src, frames, sampleRate, 2)
+                onAudioPCM(src, frames, sampleRate, 2, ptsNs)
                 return
             } else {
                 for i in 0..<frames {
@@ -339,7 +350,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
                     floatScratch[i * 2 + 1] = ch > 1 ? src[i * ch + 1] : s
                 }
                 floatScratch.withUnsafeBufferPointer { buf in
-                    if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2) }
+                    if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2, ptsNs) }
                 }
                 return
             }
@@ -352,7 +363,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
                 floatScratch[i * 2 + 1] = r[i]
             }
             floatScratch.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2) }
+                if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2, ptsNs) }
             }
             return
         } else if !isFloat && asbd.mBitsPerChannel == 16 && !isNonInterleaved, let data = list[0].mData {
@@ -365,7 +376,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
                 floatScratch[i * 2 + 1] = s1
             }
             floatScratch.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2) }
+                if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2, ptsNs) }
             }
             return
         } else if !isFloat && asbd.mBitsPerChannel == 32 && !isNonInterleaved, let data = list[0].mData {
@@ -378,7 +389,7 @@ final class UVCCaptureSource: NSObject, CaptureSource, AVCaptureVideoDataOutputS
                 floatScratch[i * 2 + 1] = s1
             }
             floatScratch.withUnsafeBufferPointer { buf in
-                if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2) }
+                if let base = buf.baseAddress { onAudioPCM(base, frames, sampleRate, 2, ptsNs) }
             }
         }
     }

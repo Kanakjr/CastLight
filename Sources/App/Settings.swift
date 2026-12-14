@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AVFoundation
 
 enum SourceKind: String, Codable, Hashable {
     case uvcCard
@@ -206,12 +207,23 @@ enum RecordingCodec: String, CaseIterable, Identifiable, Codable {
     case hevc
     case h264
     case proRes422
+    case proRes422HQ
     var id: String { rawValue }
     var label: String {
         switch self {
         case .hevc: "HEVC (H.265 Hardware)"
         case .h264: "H.264 (Hardware)"
         case .proRes422: "Apple ProRes 422"
+        case .proRes422HQ: "Apple ProRes 422 HQ (Reference, ~3.3 GB/min)"
+        }
+    }
+    var isProRes: Bool { self == .proRes422 || self == .proRes422HQ }
+    var avCodec: AVVideoCodecType {
+        switch self {
+        case .hevc: .hevc
+        case .h264: .h264
+        case .proRes422: .proRes422
+        case .proRes422HQ: .proRes422HQ
         }
     }
 }

@@ -48,7 +48,7 @@ struct RenderPipelineTests {
             counter.lock.lock(); counter.video += 1; counter.lock.unlock()
             gen.ingest(frame)
         }
-        sim.onAudioPCM = { _, frames, _, _ in
+        sim.onAudioPCM = { _, frames, _, _, _ in
             counter.lock.lock(); counter.audio += frames; counter.lock.unlock()
         }
         sim.start()
