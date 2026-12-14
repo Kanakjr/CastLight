@@ -356,15 +356,23 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let now = CACurrentMediaTime()
         lock.lock()
         lastArrival = now
-        var overwritten = 0, wake = false
+        presentGate.arrived(generated: frame.isGenerated, at: now)
+        var overwritten = 0, wake = false, lockFound = false
         if paced {
             pacer.enqueue(frame, ptsNs: frame.ptsNs, at: now)
         } else {
-            if let old = pending { overwritten = 1; frameTrace.dropped(old.traceID) }
+            if let old = pending {
+                overwritten = 1
+                frameTrace.dropped(old.traceID)
+                lockFound = presentGate.droppedWaiting(at: now)
+            }
             pending = frame
             wake = scheduleRenderLocked()
         }
         lock.unlock()
+        if lockFound {
+            log("Render", "Frames dropping while presents land two refreshes late; allowing a second waiting present")
+        }
         pacing.arrived(at: now, dropped: overwritten)
         if wake { renderQueue.async { [weak self] in self?.drawArrivals() } }
     }
@@ -441,7 +449,17 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     // MARK: MTKViewDelegate
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        // Windowed and fullscreen can present through different paths; judge a half-rate lock afresh.
+        lock.lock(); presentGate.resetLockDetection(); lock.unlock()
+    }
+
+    /// File playback presents through the compositor (two refreshes per present), so it always gets two waiting
+    /// presents; live capture keeps one unless frame gen is running or a half-rate lock shows up.
+    var deepPresentQueue: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return presentGate.deepQueue }
+        set { lock.lock(); presentGate.deepQueue = newValue; lock.unlock() }
+    }
 
     func draw(in view: MTKView) {
         let tickTime = CACurrentMediaTime()
