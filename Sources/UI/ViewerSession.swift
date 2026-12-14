@@ -109,6 +109,7 @@ final class ViewerSession: ObservableObject {
         case .videoFile:
             let path = target.videoFilePath ?? settings.lastVideoFilePath
             source = VideoFileSource(url: URL(fileURLWithPath: path))
+            renderer.deepPresentQueue = true
         }
 
         source.onStateChange = { [weak self] st in

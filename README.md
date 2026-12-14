@@ -27,7 +27,7 @@ Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode,
 
 - **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Switch live via one-click sidebar presets between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 EASU (12-tap) + CAS sharpening**, or **VideoToolbox ML** (`≤720p`) — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
 - **30 fps Quality Mode → Smooth 60 fps**: Detect repeated console frames carried inside a `60 Hz` HDMI signal and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
-- **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount = 3` with at most two presents waiting, draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
+- **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount = 3` (one present waiting on live capture; two with frame gen or clip playback), draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
 - **Measure every tweak**: Interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
 
 ---
@@ -116,7 +116,7 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 - **Built-in 3D `.cube` LUTs** (*Vice Warmth*, *Filmic S-Curve*, *Vivid Pop*, *Deep Blacks*) plus custom `.cube` file loading, rotation (`0°`/`90°`/`180°`/`270°`), overscan crop, ambient letterbox glow, and optional HDR/EDR expansion.
 
 ### Low Latency & 2× Frame Generation
-- **Draw-on-arrival scanout** with `framebufferOnly = true`, `maximumDrawableCount = 3` (at most two presents waiting, so one slow present can't halve the frame rate), and `ProcessInfo.beginActivity([.userInteractive, .latencyCritical])` to prevent App Nap throttling.
+- **Draw-on-arrival scanout** with `framebufferOnly = true`, `maximumDrawableCount = 3` (one present waits on live capture without frame gen, the lowest-latency path; two with frame gen running, for clip playback, or once output is seen locked at half rate, so one slow present can't halve the frame rate), and `ProcessInfo.beginActivity([.userInteractive, .latencyCritical])` to prevent App Nap throttling.
 - **Measured latency** (capture arrival → on screen, inside the app, live Xbox in fullscreen at 60 Hz; HDMI, USB and the panel add to this): **19–32 ms** with frame generation off and **45–65 ms** with it on (the real frame is held back so the generated midpoint can be shown first).
 - **Display refresh matching**: in fullscreen, a 75 Hz monitor is switched to 60 Hz for this app only (reverts on exit), so 60 fps video isn't shown with an uneven 1-1-1-2 refresh cadence. Toggle in Settings.
 - **2× Frame Generation (`⌘G`)**:

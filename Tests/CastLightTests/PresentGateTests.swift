@@ -3,44 +3,77 @@ import Testing
 @testable import CastLight
 
 struct PresentGateTests {
-    @Test func limitsPresentsInFlight() {
-        var gate = PresentGate(limit: 2, timeout: 0.05)
+    @Test func liveWithoutFrameGenKeepsOnePresentWaiting() {
+        var gate = PresentGate()
         let ok1 = gate.canBegin(at: 0); #expect(ok1)
         let a = gate.begin(at: 0)
-        let ok2 = gate.canBegin(at: 0.001); #expect(ok2)
-        _ = gate.begin(at: 0.001)
-        let ok3 = gate.canBegin(at: 0.002); #expect(!ok3)
+        let ok2 = gate.canBegin(at: 0.001); #expect(!ok2)
         gate.end(a)
-        let ok4 = gate.canBegin(at: 0.003); #expect(ok4)
-        #expect(gate.inFlight == 1)
+        let ok3 = gate.canBegin(at: 0.002); #expect(ok3)
+    }
+
+    /// autoSmart on 60 fps content reports "bypassed · native 60 fps": real frames only, so it is the low-latency path.
+    @Test func frameGenBypassedStaysAtOne() {
+        var gate = PresentGate()
+        for i in 0..<120 { gate.arrived(generated: false, at: Double(i) / 60) }
+        #expect(gate.limit(at: 2.0) == 1)
+    }
+
+    @Test func generatedFramesAllowTwoWhileTheyFlow() {
+        var gate = PresentGate()
+        gate.arrived(generated: true, at: 10)
+        #expect(gate.limit(at: 10.5) == 2)
+        #expect(gate.limit(at: 11.1) == 1)
+    }
+
+    @Test func filePlaybackAlwaysAllowsTwo() {
+        let gate = PresentGate(deepQueue: true)
+        #expect(gate.limit(at: 0) == 2)
     }
 
     @Test func forgetsPresentsThatNeverLand() {
-        var gate = PresentGate(limit: 1, timeout: 0.05)
+        var gate = PresentGate(timeout: 0.05)
         let lost = gate.begin(at: 0)
-        let ok5 = gate.canBegin(at: 0.049); #expect(!ok5)
-        let ok6 = gate.canBegin(at: 0.051); #expect(ok6)
+        let ok1 = gate.canBegin(at: 0.049); #expect(!ok1)
+        let ok2 = gate.canBegin(at: 0.051); #expect(ok2)
         gate.end(lost)                       // a late report for a forgotten present is harmless
         #expect(gate.inFlight == 0)
     }
 
+    @Test func lockNeedsADozenDropsInOneSecond() {
+        var gate = PresentGate()
+        for i in 0..<11 { _ = gate.droppedWaiting(at: Double(i) * 0.2) }   // 11 drops over 2 s: normal jitter
+        #expect(gate.limit(at: 2.1) == 1)
+        var found = 0
+        for i in 0..<12 where gate.droppedWaiting(at: 3 + Double(i) / 30) { found += 1 }
+        #expect(found == 1)
+        #expect(gate.limit(at: 4) == 2)
+        gate.resetLockDetection()
+        #expect(gate.limit(at: 4) == 1)
+    }
+
     /// Frames arrive every refresh at 60 Hz; each present takes `latency` to land. A newer arrival replaces a frame
-    /// still waiting for the gate (a drop). Returns frames drawn in one second.
-    static func drawnPerSecond(limit: Int, latency: Double) -> Int {
-        var gate = PresentGate(limit: limit, timeout: 0.05)
+    /// still waiting for the gate (a drop). Returns frames drawn in the last second of `seconds`.
+    static func drawnInLastSecond(_ gate: PresentGate, latency: Double, generated: Bool = false, seconds: Double = 3) -> Int {
+        var gate = gate
         let refresh = 1.0 / 60
         var landing: [(at: Double, token: Int)] = []
         var pending = false, drawn = 0
         var nextArrival = 0.0
         var t = 0.0
-        while t < 1.0 {
+        while t < seconds {
             for l in landing where l.at <= t { gate.end(l.token) }
             landing.removeAll { $0.at <= t }
-            if t >= nextArrival { pending = true; nextArrival += refresh }
+            if t >= nextArrival {
+                gate.arrived(generated: generated, at: t)
+                if pending { _ = gate.droppedWaiting(at: t) }
+                pending = true
+                nextArrival += refresh
+            }
             if pending, gate.canBegin(at: t) {
                 landing.append((t + latency, gate.begin(at: t)))
                 pending = false
-                drawn += 1
+                if t >= seconds - 1 { drawn += 1 }
             }
             t += 0.0005
         }
@@ -50,12 +83,14 @@ struct PresentGateTests {
     /// Live regression: clip playback presented every 33.4 ms (30 fps) on a 60 Hz display once presents started taking
     /// ~29 ms to land, because only one present could wait at a time.
     @Test func slowPresentsNoLongerHalveTheFrameRate() {
-        #expect(Self.drawnPerSecond(limit: 1, latency: 0.029) < 40)
-        #expect(Self.drawnPerSecond(limit: 2, latency: 0.029) >= 59)
+        #expect(Self.drawnInLastSecond(PresentGate(deepQueue: true), latency: 0.029) >= 59)
+        #expect(Self.drawnInLastSecond(PresentGate(), latency: 0.029, generated: true) >= 59)
+        // Live without frame gen starts with one waiting present; the drops reveal the lock and it recovers.
+        #expect(Self.drawnInLastSecond(PresentGate(), latency: 0.029) >= 59)
     }
 
     @Test func fastPresentsAreUnaffected() {
-        #expect(Self.drawnPerSecond(limit: 1, latency: 0.012) >= 59)
-        #expect(Self.drawnPerSecond(limit: 2, latency: 0.012) >= 59)
+        #expect(Self.drawnInLastSecond(PresentGate(), latency: 0.012) >= 59)
+        #expect(Self.drawnInLastSecond(PresentGate(deepQueue: true), latency: 0.012) >= 59)
     }
 }
