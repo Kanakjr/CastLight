@@ -135,6 +135,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     var droppedFrames: Int { pacing.totalDropped }
     var fpsIn: Double { pacing.fpsIn }
     var fpsOut: Double { pacing.fpsOut }
+    var presentIntervals: IntervalStats { pacing.shownIntervals }
     var lumaSummary: String { lumaMeter.currentSummary }
     var sourceDimensions: (Int, Int) { lock.lock(); defer { lock.unlock() }; return currentSourceDims }
     var drawableDimensions: (Int, Int) { lock.lock(); defer { lock.unlock() }; return currentDrawableDims }

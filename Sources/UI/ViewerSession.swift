@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import CoreVideo
 import QuartzCore
+import AppKit
 
 struct ViewerTelemetry {
     var sourceLabel = "-"
@@ -25,6 +26,11 @@ struct ViewerTelemetry {
 @MainActor
 final class ViewerSession: ObservableObject {
     @Published var state: CaptureSourceState = .idle
+    /// Frame rate of the incoming video signal (0 until the source is running).
+    var contentFPS: Double {
+        if case .running(_, _, let fps, _) = state { return fps }
+        return 0
+    }
     @Published var telemetry = ViewerTelemetry()
     @Published var isRecording = false
     @Published var toastMessage: String?
@@ -184,7 +190,8 @@ final class ViewerSession: ObservableObject {
                         audioBufferedMs: self.audioEngine.bufferedMs,
                         audioDelayMs: AppSettings.shared.audioDelayMs,
                         lumaSummary: renderer.lumaSummary,
-                        settings: self.settingsSnapshot()
+                        settings: self.settingsSnapshot(),
+                        extra: self.presentationExtras(renderer)
                     )
                 }
 
@@ -398,6 +405,26 @@ final class ViewerSession: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Present-interval jitter, display refresh and window visibility, so judder and throttled (hidden-window)
+    /// samples can be told apart in metrics.jsonl.
+    private func presentationExtras(_ renderer: MetalVideoRenderer) -> [String: Any] {
+        let iv = renderer.presentIntervals
+        var extra: [String: Any] = [
+            "presentIntervalMs": (iv.mean * 100).rounded() / 100,
+            "presentJitterMs": (iv.sd * 100).rounded() / 100,
+            "presentP95Ms": (iv.p95 * 100).rounded() / 100
+        ]
+        if let w = ViewerWindowRef.current {
+            extra["windowVisible"] = w.occlusionState.contains(.visible)
+            extra["fullscreen"] = w.styleMask.contains(.fullScreen)
+            if let n = w.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+               let mode = CGDisplayCopyDisplayMode(CGDirectDisplayID(n.uint32Value)) {
+                extra["displayHz"] = (mode.refreshRate * 100).rounded() / 100
+            }
+        }
+        return extra
     }
 
     func showToast(_ message: String) {
