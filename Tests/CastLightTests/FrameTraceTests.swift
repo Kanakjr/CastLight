@@ -16,9 +16,9 @@ struct FrameTraceTests {
         #expect(rows.map(\.id) == [a, b, c])
         #expect(rows[1].dropped && rows[1].generated && rows[1].presentedAt == 0)
         let lines = trace.csv().split(separator: "\n")
-        #expect(lines.first == "id,kind,pts_ms,source_ms,enqueued_ms,drawn_ms,presented_ms,dropped")
-        #expect(lines[1] == "0,real,0.000,-1.000,0.000,1.000,9.000,0")
-        #expect(lines[2] == "1,gen,8.333,-1.000,8.000,,,1")
+        #expect(lines.first == "id,kind,pts_ms,source_ms,enqueued_ms,drawn_ms,presented_ms,dropped,committed_ms,gpu_start_ms,gpu_end_ms,in_flight")
+        #expect(lines[1] == "0,real,0.000,-1.000,0.000,1.000,9.000,0,,,,")
+        #expect(lines[2] == "1,gen,8.333,-1.000,8.000,,,1,,,,")
     }
 
     @Test func keepsOnlyTheLastCapacityFrames() {

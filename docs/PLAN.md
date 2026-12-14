@@ -27,23 +27,30 @@ next to it). Setup: Xbox Series S → UGREEN 15389 → Mac mini M4 → BenQ GW27
 
 ### Part 1 status
 
-Unit tests: 53 pass. Live check on 2026-12-15 (installed build, Xbox Series S live and the reference clip, fullscreen on the BenQ).
+Unit tests: 61 pass. Live check on 2026-12-15 (installed build, Xbox Series S live and the reference clip, fullscreen on the BenQ), then a second round after the present-gate fix below.
 
 | # | Status | Commit | What was checked |
 |---|---|---|---|
 | 1 | Done | `db489a0` | Reference clip plays as `yuvs`, detected as a 30 fps game (HUD and log); 59.8 fps with 50.1% repeats in the replay test |
 | 2 | Done | `417258b` | Live, fullscreen: log "75 Hz → 60 Hz … app-only", restored to 75 Hz on close. Live Xbox, frame gen off at 60 Hz: 60 in → 60 out, presents every 16.68 ms, ~0.5 drops/s, 19–32 ms latency. No same-session 75 Hz live baseline yet |
-| 3 | Partial | `a929f4c` | Cadence detection works live (menu and gameplay → "30 game", Apple ML 30→60). Offline replay: emit sd 3.3 → 1.9 ms, 60 Hz misses 5.8 → 0.5/s. Live at 60 Hz fullscreen: 51–59 fps out, ~5 drops/s, present jitter 2–6 ms, real-frame latency 45–65 ms. Better than before (48–58 at 75 Hz) but not the "steady 60" target |
+| 3 | Done | `a929f4c` + present gate | Cadence detection works live (menu and gameplay → "30 game", Apple ML 30→60). Offline replay: emit sd 3.3 → 1.9 ms, 60 Hz misses 5.8 → 0.5/s. Live at 60 Hz fullscreen, same game and mode: before the present gate 58.5 fps median (p10 54), 2.1 drops/s, jitter 2.6 ms, real-frame latency median 61 ms; after it 59.5 fps median (p10 57), 0.12 drops/s, jitter 1.5 ms, latency median 58 ms (52–67) |
 | 4 | Done, sync not yet heard | `531c18b` | Live delay follows the formula: e.g. video 62 − output 19 − 12 = 30 ms applied (BenQ speakers report 19.2 ms). A clap/gunshot check by ear is still to do |
-| 5 | Partial | `6837cae`, `5b0c01c` | Clip: "Limited 16–235 (min 14 max 236)". `5b0c01c` stops sampling ML-generated frames and fixes the "420v" label. Live console still reads "Full 0–255 (min 0 max 255, <16 0.3%)" from real frames: open — measure where the 0–7/247–255 pixels come from before changing the threshold |
+| 5 | Done, live reading on the new build still to read | `6837cae`, `5b0c01c` + per-sample verdict | Clip: "Limited 16–235 (min 14 max 236)". `5b0c01c` stops sampling ML-generated frames and fixes the "420v" label. An 11 s raw recording of the live console spans luma 11–239 with no pixel at 0–7 or 247–255, so the signal is limited range; the meter's 0/255 pixels came from a few odd frames that the pooled window counted. "Full" now needs pixels at 0–7 or 247–255 (≥0.5%) in most of the 15 samples, and the HUD shows "extremes in k/15 samples" |
 | 6 | Done (bug confirmed) | `4887898` | Test fails on the old code and passes now; no visual check beyond normal play |
 | 7 | Done | `5672e18` | Live: 37 log lines in 6 min, one device line. No flapping seen in a 90 s watch |
 | 8 | Done | `bba9637` | Live: two rapid clicks on Launch → one viewer window, one capture session |
 | 9 | Done | `cd85315` | Lobby says "Low-latency"; HUD says "CAS 5"; dead kernel removed; README latency now uses the live numbers |
 
-New issue found in the live check:
+Found in the live check and fixed after it:
 
-- **Clip playback runs at half rate in fullscreen.** The reference clip shows 30 fps at 60 Hz (40 at 75 Hz), with presents exactly two refreshes apart, with frame gen on *or off*. Live capture on the same build is 60/60, so this is the clip source (likely its 8 ms polling pump delivering bunched frames against an exact 60 Hz refresh), not the renderer. Until fixed, in-app clip playback can't be used to judge pacing.
+- **Clip playback locked at half rate (fixed: present gate).** A per-frame trace (`frames.csv` in each session folder: arrival, draw, commit, GPU start/end, on-screen time, drops, presents waiting) showed the clip source was fine: frames arrived every 16.7 ms. The renderer let only one present wait for the display. Clip presents take two refreshes to land; the next frame was then drawn just after that, landed two refreshes later too, and output locked at 30 fps (every present 33.4 ms apart) until the viewer closed. Up to two presents may now wait (`PresentGate`, `maximumDrawableCount = 3`). Clip, 60 s fullscreen with frame gen on: 56–60 fps tracking the input through its dips, 1 drop in the last 40 s (was 840), real-frame latency median 31 ms (was 35). Live, frame gen off: 60/60, presents 16.68 ms apart, 0.14 drops/s, latency median 30 ms (24–35 steady)
+- **Mouse cursor stutter while streaming (fixed in `5162d18`, waiting for your confirmation).** The viewer hid the cursor on every mouse-move event. It now hides it once, after 2 s without movement, only while the viewer is the key window and the pointer is inside it
+- **Defaults** (`5162d18`): the stats overlay starts hidden; new installs start with NIS upscaling and automatic frame gen
+
+Still open:
+
+- **Why clip presents take two refreshes and live presents take one**, on the same window and settings. The gate fix makes it harmless for smoothness, but it costs the clip a refresh of latency. Look at it with item 11 (direct-to-display)
+- **Every reinstall asks for camera and microphone access again** because `install.sh` signs ad hoc, so macOS treats each build as a new app; the viewer waits on "Requesting capture access…" until the prompt is answered. A stable signing identity (item 16) fixes it
 
 ## Part 2 — Improvements (after the bugs, in order)
 

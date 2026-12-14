@@ -12,6 +12,10 @@ final class FrameTrace: @unchecked Sendable {
         var enqueuedAt: CFTimeInterval = 0
         var drawnAt: CFTimeInterval = 0
         var presentedAt: CFTimeInterval = 0
+        var committedAt: CFTimeInterval = 0
+        var gpuStart: CFTimeInterval = 0
+        var gpuEnd: CFTimeInterval = 0
+        var inFlight = 0
         var dropped = false
     }
 
@@ -32,6 +36,10 @@ final class FrameTrace: @unchecked Sendable {
     func dropped(_ id: Int) { update(id) { $0.dropped = true } }
     func drawn(_ id: Int, at t: CFTimeInterval) { update(id) { $0.drawnAt = t } }
     func presented(_ id: Int, at t: CFTimeInterval) { update(id) { $0.presentedAt = t } }
+    func committed(_ id: Int, at t: CFTimeInterval) { update(id) { $0.committedAt = t } }
+    /// Presents waiting for the display once this frame's present started (itself included).
+    func inFlight(_ id: Int, _ count: Int) { update(id) { $0.inFlight = count } }
+    func gpu(_ id: Int, start: CFTimeInterval, end: CFTimeInterval) { update(id) { $0.gpuStart = start; $0.gpuEnd = end } }
 
     private func update(_ id: Int, _ body: (inout Record) -> Void) {
         guard id >= 0 else { return }
@@ -51,10 +59,11 @@ final class FrameTrace: @unchecked Sendable {
         let rows = snapshot()
         guard let t0 = rows.first?.enqueuedAt else { return "" }
         func ms(_ t: CFTimeInterval) -> String { t > 0 ? String(format: "%.3f", (t - t0) * 1000) : "" }
-        var out = "id,kind,pts_ms,source_ms,enqueued_ms,drawn_ms,presented_ms,dropped\n"
+        var out = "id,kind,pts_ms,source_ms,enqueued_ms,drawn_ms,presented_ms,dropped,committed_ms,gpu_start_ms,gpu_end_ms,in_flight\n"
         for r in rows {
             out += "\(r.id),\(r.generated ? "gen" : "real"),\(String(format: "%.3f", Double(r.ptsNs) / 1e6)),"
-                + "\(ms(r.sourceAt)),\(ms(r.enqueuedAt)),\(ms(r.drawnAt)),\(ms(r.presentedAt)),\(r.dropped ? 1 : 0)\n"
+                + "\(ms(r.sourceAt)),\(ms(r.enqueuedAt)),\(ms(r.drawnAt)),\(ms(r.presentedAt)),\(r.dropped ? 1 : 0),"
+                + "\(ms(r.committedAt)),\(ms(r.gpuStart)),\(ms(r.gpuEnd)),\(r.inFlight > 0 ? String(r.inFlight) : "")\n"
         }
         return out
     }

@@ -57,6 +57,25 @@ struct LumaMeterTests {
         #expect(meter.currentSummary.hasPrefix("Limited"), "\(meter.currentSummary)")
     }
 
+    /// Live regression: the Xbox signal is limited range (a raw recording spans 11–239), but a few frames with 0/255
+    /// pixels in the pooled window made the HUD read "Full 0–255".
+    @Test func oddFramesWithExtremesStayLimited() {
+        let meter = LumaMeter()
+        let odd = Self.frame([0, 16, 60, 120, 180, 235, 255] + Array(repeating: 120, count: 93))   // ~2% at 0 and 255
+        feed(meter, Self.frame(Self.limitedGame), frames: LumaMeter.warmupFrames + LumaMeter.every * 6)
+        feed(meter, odd, frames: LumaMeter.every * 2)
+        feed(meter, Self.frame(Self.limitedGame), frames: LumaMeter.every * 7)
+        #expect(meter.currentSummary.hasPrefix("Limited 16–235"), "\(meter.currentSummary)")
+        #expect(meter.currentSummary.contains("extremes in 2/15 samples"), "\(meter.currentSummary)")
+    }
+
+    @Test func fullRangeInMostSamplesIsFull() {
+        let limited = LumaMeter.histogram(Self.frame(Self.limitedGame))!
+        let full = LumaMeter.histogram(Self.frame(Self.fullRange))!
+        #expect(LumaMeter.rangeGuess(samples: Array(repeating: full, count: 8) + Array(repeating: limited, count: 7)) == "Full 0–255")
+        #expect(LumaMeter.rangeGuess(samples: Array(repeating: full, count: 7) + Array(repeating: limited, count: 8)) == "Limited 16–235")
+    }
+
     @Test func midTonesOnlyAreUndetermined() {
         #expect(LumaMeter.rangeGuess(LumaMeter.histogram(Self.frame([60, 90, 120, 150]))!).hasPrefix("undetermined"))
     }
