@@ -258,7 +258,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         colorTaggedEDR = nil
         view.framebufferOnly = true
         if let metalLayer = view.layer as? CAMetalLayer {
-            metalLayer.maximumDrawableCount = 3
+            metalLayer.maximumDrawableCount = 2   // drawArrival sets it to the present gate's limit + 1
             metalLayer.displaySyncEnabled = true
         }
         view.preferredFramesPerSecond = 120
@@ -356,23 +356,17 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let now = CACurrentMediaTime()
         lock.lock()
         lastArrival = now
-        presentGate.arrived(generated: frame.isGenerated, at: now)
-        var overwritten = 0, wake = false, lockFound = false
+        let lockFound = presentGate.arrived(generated: frame.isGenerated, at: now)
+        var overwritten = 0, wake = false
         if paced {
             pacer.enqueue(frame, ptsNs: frame.ptsNs, at: now)
         } else {
-            if let old = pending {
-                overwritten = 1
-                frameTrace.dropped(old.traceID)
-                lockFound = presentGate.droppedWaiting(at: now)
-            }
+            if let old = pending { overwritten = 1; frameTrace.dropped(old.traceID) }
             pending = frame
             wake = scheduleRenderLocked()
         }
         lock.unlock()
-        if lockFound {
-            log("Render", "Frames dropping while presents land two refreshes late; allowing a second waiting present")
-        }
+        if lockFound { Self.logHalfRateLock() }
         pacing.arrived(at: now, dropped: overwritten)
         if wake { renderQueue.async { [weak self] in self?.drawArrivals() } }
     }
@@ -398,12 +392,17 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             lock.unlock()
             return false
         }
-        if !presentGate.canBegin(at: CACurrentMediaTime()) {
+        let now = CACurrentMediaTime()
+        if !presentGate.canBegin(at: now) {
             renderScheduled = false
             lock.unlock()
             return false
         }
+        // One drawable on screen plus one per waiting present. A third drawable when only one present may wait
+        // coincided with live output dropping to 30 fps for seconds at a time (two refreshes per present).
+        let drawables = presentGate.limit(at: now) + 1
         lock.unlock()
+        if layer.maximumDrawableCount != drawables { layer.maximumDrawableCount = drawables }
 
         guard let drawable = layer.nextDrawable() else {
             lock.lock(); renderScheduled = false; lock.unlock()
@@ -429,7 +428,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         let shown = render(item, width: drawable.texture.width, height: drawable.texture.height,
                            edrDrawable: drawable.texture.pixelFormat == .rgba16Float,
                            config: config, headroom: headroom, at: CACurrentMediaTime(), force: true,
-                           presentedHook: { [weak self] in self?.presentDone(token) }) { drawable }
+                           presentedHook: { [weak self] time in self?.presentDone(token, presentedAt: time) }) { drawable }
         renderLock.unlock()
 
         lock.lock()
@@ -439,9 +438,16 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         return true
     }
 
-    private func presentDone(_ token: Int) {
+    private static func logHalfRateLock() {
+        log("Render", "Presents reaching the screen at half the frame rate; allowing a second waiting present")
+    }
+
+    private func presentDone(_ token: Int, presentedAt: CFTimeInterval) {
         lock.lock()
         presentGate.end(token)
+        if presentedAt > 0, presentGate.landed(at: CACurrentMediaTime()) {
+            lock.unlock(); Self.logHalfRateLock(); lock.lock()
+        }
         let wake = (pending != nil || redrawRequested) && scheduleRenderLocked()
         lock.unlock()
         if wake { renderQueue.async { [weak self] in self?.drawArrivals() } }
@@ -609,7 +615,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     @discardableResult
     private func render(_ item: RenderInputFrame?, width: Int, height: Int, edrDrawable: Bool, config: Config,
                         headroom: Float, at tickTime: CFTimeInterval, force: Bool,
-                        presentedHook: (() -> Void)? = nil, nextDrawable: () -> CAMetalDrawable?) -> Bool {
+                        presentedHook: ((CFTimeInterval) -> Void)? = nil, nextDrawable: () -> CAMetalDrawable?) -> Bool {
         let layoutKey = LayoutKey(config: config, width: width, height: height, edrDrawable: edrDrawable)
         let (wantScreenshot, wantPair) = captureLock.withLock {
             (!pendingScreenshotCompletions.isEmpty, !pendingReferencePairCompletions.isEmpty)
@@ -814,7 +820,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             }
         }
         if let presentedHook {
-            Self.whenPresented(drawable, cmd) { _ in presentedHook() }
+            Self.whenPresented(drawable, cmd) { time in presentedHook(time) }
         }
         cmd.present(drawable)
         if let traceID = item?.traceID {
