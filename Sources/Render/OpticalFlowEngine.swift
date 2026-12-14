@@ -27,7 +27,11 @@ final class OpticalFlowEngine: @unchecked Sendable {
 
     private var prevRGB: MTLTexture?
     private var currRGB: MTLTexture?
-    private var outTexture: MTLTexture?
+    /// Output ring: each result stays untouched for the next two interpolations, so the renderer can still be reading
+    /// (or re-drawing) the previous generated frame while the next one is computed.
+    private var outTextures: [MTLTexture] = []
+    private var outIndex = 0
+    static let outputRingSize = 3
 
     // 4-level luma pyramid: L0 (w x h), L1 (w/2), L2 (w/4), L3 (w/8)
     private var prevPyr: [MTLTexture] = []
@@ -97,7 +101,7 @@ final class OpticalFlowEngine: @unchecked Sendable {
         let h = CVPixelBufferGetHeight(current)
         ensureTextures(w: w, h: h)
 
-        guard let prevRGB, let currRGB, let outTexture,
+        guard let prevRGB, let currRGB, !outTextures.isEmpty,
               let fullFlowBack, let fullFlowFwd,
               let cmd = commandQueue.makeCommandBuffer() else { return nil }
 
@@ -137,6 +141,8 @@ final class OpticalFlowEngine: @unchecked Sendable {
             enc.endEncoding()
         }
 
+        let outTexture = outTextures[outIndex]
+        outIndex = (outIndex + 1) % outTextures.count
         if let enc = cmd.makeComputeCommandEncoder() {
             enc.setComputePipelineState(synthPSO)
             enc.setTexture(prevRGB, index: 0)
@@ -156,7 +162,7 @@ final class OpticalFlowEngine: @unchecked Sendable {
     }
 
     private func ensureTextures(w: Int, h: Int) {
-        if w == width && h == height && prevRGB != nil && outTexture != nil { return }
+        if w == width && h == height && prevRGB != nil && !outTextures.isEmpty { return }
         width = w; height = h
 
         func makeTex(_ fmt: MTLPixelFormat, _ tw: Int, _ th: Int, usage: MTLTextureUsage) -> MTLTexture? {
@@ -168,7 +174,10 @@ final class OpticalFlowEngine: @unchecked Sendable {
 
         prevRGB = makeTex(.rgba16Float, w, h, usage: [.renderTarget, .shaderRead, .shaderWrite])
         currRGB = makeTex(.rgba16Float, w, h, usage: [.renderTarget, .shaderRead, .shaderWrite])
-        outTexture = makeTex(.rgb10a2Unorm, w, h, usage: [.renderTarget, .shaderRead, .shaderWrite])
+        outTextures = (0..<Self.outputRingSize).compactMap { _ in
+            makeTex(.rgb10a2Unorm, w, h, usage: [.renderTarget, .shaderRead, .shaderWrite])
+        }
+        outIndex = 0
 
         let dims = [
             (max(8, w), max(8, h)),
