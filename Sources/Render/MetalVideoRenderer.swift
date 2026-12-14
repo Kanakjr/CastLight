@@ -154,7 +154,11 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     // MARK: GPU state (guarded by `renderLock`)
     private let renderLock = NSLock()
     private let renderQueue = DispatchQueue(label: "app.castlight.render", qos: .userInteractive)
+    /// Renderer-owned conversion target. Only ever a texture this renderer allocated (see `displayTexture`).
     private var rgbTexture: MTLTexture?
+    /// The picture currently on screen: `rgbTexture` for captured frames, or a generated frame's texture owned by the
+    /// optical-flow engine. Kept separate so a later conversion can never write into the engine's texture.
+    private var displayTexture: MTLTexture?
     private var rawTexture: MTLTexture?
     private var upscaledTexture: MTLTexture?
     private var computeUpscaledTexture: MTLTexture?
@@ -579,7 +583,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         }
         let canSatisfyPairWithoutNewItem = wantPair && rawMatchesRGB
         let needOffscreenCapture = wantScreenshot || canSatisfyPairWithoutNewItem
-        if item == nil && (rgbTexture == nil || (!force && !needOffscreenCapture && layoutKey == lastLayoutKey)) { return false }
+        if item == nil && (displayTexture == nil || (!force && !needOffscreenCapture && layoutKey == lastLayoutKey)) { return false }
         lastLayoutKey = layoutKey
         guard width > 0, height > 0, let cmd = commandQueue.makeCommandBuffer() else { return false }
         lock.lock(); currentDrawableDims = (width, height); lock.unlock()
@@ -621,6 +625,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                                    upscaler: config.upscaler, chromaUpsampling: config.chromaUpsampling,
                                    videoRange: config.videoRange, keepRaw: keepRaw)
                 rawMatchesRGB = keepRaw
+                displayTexture = rgbTexture
             case .gpuTexture(let tex, let rawPB, let srcW, let srcH, _):
                 if (srcW, srcH) != lastSize {
                     lastSize = (srcW, srcH)
@@ -628,7 +633,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
                     let cb = onFrameSize
                     DispatchQueue.main.async { cb?(srcW, srcH) }
                 }
-                rgbTexture = tex
+                displayTexture = tex
                 if keepRaw, let rawPB {
                     _ = convert(rawPB, ptsNs: item.ptsNs, cmd: cmd, targetWidth: srcW, targetHeight: srcH,
                                 upscaler: .off, chromaUpsampling: false, videoRange: config.videoRange,
@@ -640,7 +645,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             }
         }
 
-        guard let rgb = rgbTexture, let drawable = nextDrawable() else {
+        guard let rgb = displayTexture, let drawable = nextDrawable() else {
             if item != nil { cmd.commit() }
             return false
         }
@@ -1128,6 +1133,15 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     /// Renders a single frame synchronously through the exact Metal GPU pipeline (`convert -> upscale -> RCAS/Deband/LUT`)
     /// into an off-screen `32BGRA` `CVPixelBuffer` for verification and benchmarking.
+    /// Test hook: renders one frame into `layer` through the same path as the live view.
+    @discardableResult
+    func renderForTesting(_ item: RenderInputFrame?, layer: CAMetalLayer) -> Bool {
+        renderLock.lock(); defer { renderLock.unlock() }
+        lock.lock(); let config = self.config; lock.unlock()
+        return render(item, width: Int(layer.drawableSize.width), height: Int(layer.drawableSize.height), edrDrawable: false,
+                      config: config, headroom: 1, at: CACurrentMediaTime(), force: true) { layer.nextDrawable() }
+    }
+
     func benchmarkRender(_ pb: CVPixelBuffer, width: Int, height: Int, config: Config, iterations: Int = 5) -> OffscreenRenderResult? {
         let frames = Array(repeating: pb, count: max(1, iterations) + 1)
         let results = benchmarkSequence(frames, width: width, height: height, config: config, warmupCount: 1)
