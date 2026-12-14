@@ -280,7 +280,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("lastVideoFilePath") var lastVideoFilePath = ""
 
     // Picture & Upscaling
-    @AppStorage("upscaler") var upscaler: UpscalerMode = .metalFXSpatial
+    @AppStorage("upscaler") var upscaler: UpscalerMode = .nvidiaNIS
     @AppStorage("scaling") var scaling: ScalingMode = .fit
     @AppStorage("rotation") var rotation: DisplayRotation = .deg0
     @AppStorage("overscanPercent") var overscanPercent: Double = 0.0
@@ -299,7 +299,7 @@ final class AppSettings: ObservableObject {
     @AppStorage("splitScreenPosition") var splitScreenPosition: Double = 0.5
 
     // Frame Generation & Pacing
-    @AppStorage("frameGenMode") var frameGenMode: FrameGenEngineMode = .off
+    @AppStorage("frameGenMode") var frameGenMode: FrameGenEngineMode = .autoSmart
     @AppStorage("frameGenTarget") var frameGenTarget: FrameGenTargetMode = .thirtyFPSOnly
     @AppStorage("drawOnArrival") var drawOnArrival = true
     @AppStorage("framePacing") var framePacing = false
@@ -324,7 +324,8 @@ final class AppSettings: ObservableObject {
     /// Fullscreen only: switch the display to an exact multiple of the video rate (e.g. 75 Hz → 60 Hz) so every frame
     /// is shown for the same time. Reverted when leaving fullscreen, closing the viewer, or quitting.
     @AppStorage("matchDisplayRefresh") var matchDisplayRefresh = true
-    @AppStorage("showStats") var showStats = true
+    /// The diagnostics overlay is for troubleshooting; the viewer starts with just the picture.
+    @AppStorage("showStats") var showStats = false
     @AppStorage("recordingCodec") var recordingCodec: RecordingCodec = .hevc
     @AppStorage("recordProcessedOutput") var recordProcessedOutput = true
 

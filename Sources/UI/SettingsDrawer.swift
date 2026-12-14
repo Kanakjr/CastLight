@@ -105,7 +105,7 @@ struct SettingsDrawer: View {
                             Toggle("Draw frames on arrival (lowest latency)", isOn: $settings.drawOnArrival)
                             Toggle("Smooth frame pacing (even cadence)", isOn: $settings.framePacing)
                             if settings.frameGenMode != .off {
-                                Text("Frame Gen holds ½ frame (~16 ms) + compute time. Press ⌘G to turn Off for fastest driving response.")
+                                Text("Frame Gen holds each real frame back ~25–35 ms (half a frame plus compute time). Press ⌘G to turn it off for the fastest response.")
                                     .font(.caption2)
                                     .foregroundStyle(.orange)
                             }

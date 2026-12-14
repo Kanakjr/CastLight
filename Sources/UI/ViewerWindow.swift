@@ -330,8 +330,33 @@ final class DisplayMTKView: MTKView {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
     }
+    /// Hide the cursor over the video after it has been still for a moment. (It used to be hidden on every mouse-moved
+    /// event, so while moving it blinked off and on with each event and looked like it was stuttering.)
+    static let cursorIdleSeconds = 2.0
+    private var lastMouseMove: CFTimeInterval = 0
+    private var hideCheckScheduled = false
+
     override func mouseMoved(with event: NSEvent) {
-        NSCursor.setHiddenUntilMouseMoves(true)
+        super.mouseMoved(with: event)
+        lastMouseMove = CACurrentMediaTime()
+        scheduleCursorHideCheck(after: Self.cursorIdleSeconds)
+    }
+
+    private func scheduleCursorHideCheck(after delay: Double) {
+        guard !hideCheckScheduled else { return }
+        hideCheckScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.hideCheckScheduled = false
+            let idle = CACurrentMediaTime() - self.lastMouseMove
+            if idle < Self.cursorIdleSeconds {
+                self.scheduleCursorHideCheck(after: Self.cursorIdleSeconds - idle)
+                return
+            }
+            guard let window = self.window, window.isKeyWindow,
+                  self.bounds.contains(self.convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+            NSCursor.setHiddenUntilMouseMoves(true)
+        }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
