@@ -70,7 +70,7 @@ Still open:
 | 17 | **iPad version** — iPadOS 17+ supports USB capture cards | Plug the card into an iPad and play anywhere | L |
 | 18 | **UI redesign and app icon** (done; see status) — a real icon; a home window with one Play button and three plain modes (Fastest, Balanced, Smoothest); advanced options in a ⌘, Settings window; test tools (simulator, clip loop) moved to a menu; viewer controls grouped, labelled and auto-hiding, and removed from the view in full screen | Today there's no icon, the home screen is a form of capture-format jargon, an orange warning argues against the default setting, and 10 unlabelled icons sit over the game | M–L |
 
-| 19 | **Keep the display awake while playing** (proposed, not done) — the viewer holds "Live HDMI Capture" against system sleep but nothing against display sleep (`pmset -g assertions`, 2026-12-15), and this Mac turns the display off after 30 idle minutes | A game played only on the console's controller gives the Mac no input, so the screen could go dark mid-game | S |
+| 19 | **Keep the display awake while playing** (done; see status) — the viewer held "Live HDMI Capture" against system sleep but nothing against display sleep (`pmset -g assertions`, 2026-12-15), and this Mac turns the display off after 30 idle minutes | A game played only on the console's controller gives the Mac no input, so the screen could go dark mid-game | S |
 
 Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 
@@ -147,3 +147,10 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
   | After | 60 / 57 / 55 | 21.1 / 26.6 ms | 0 |
 
   In two runs while screenshots were being taken, frames stopped being shown for 3 s and for 101 s, though they were still drawn. There was no display sleep at those times. The likely cause is the window being fully covered by another app, since macOS doesn't show frames for a window no one can see. A later 139 s run, past the same scene and the clip's loop, showed every frame but one.
+
+**19. Keep the display awake while playing: done** (`20b47fe`). A game played on the console's controller gives the Mac no keyboard or mouse input, so the display used to go dark after the idle time in System Settings (30 minutes on this Mac). The viewer's activity was against idle system sleep only.
+
+- **Fix:** from `start()` to `stop()` the viewer now holds `ViewerSession.playbackActivityOptions`: `.userInteractive`, `.latencyCritical` and `.idleDisplaySleepDisabled`. The activity is named for its source ("Live HDMI Capture", "Playing a recording", "Playing a test pattern").
+- **Test:** `PlaybackActivityTests` asks the power manager (`IOPMCopyAssertionsByProcess`) which assertions the activity creates. It finds `PreventUserIdleDisplaySleep` and `PreventUserIdleSystemSleep` while the activity is held and neither after it ends. Without the new option the test fails on the display check. 73 tests in 21 suites pass.
+- **Checked in the installed Release build (2026-12-16):** with File → Test Pattern → 1080p60 HDMI open, `pmset -g assertions` listed CastLight holding `PreventUserIdleSystemSleep` and `PreventUserIdleDisplaySleep`, both named "Playing a test pattern", and the system-wide display-sleep count was 1. After the viewer closed, CastLight held none and the count was 0. The monitor was back at 75 Hz after the full-screen 60 Hz switch.
+- **Not tested:** minimizing. The session stops only when its window closes (`onDisappear`, Esc, Close), so a minimized viewer most likely keeps the display awake too.
