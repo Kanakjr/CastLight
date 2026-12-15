@@ -54,7 +54,7 @@ Found in the live check and fixed after it:
 Still open:
 
 - **Why clip presents take two refreshes and live presents take one**, on the same window and settings. The gate fix makes it harmless for smoothness, but it costs the clip a refresh of latency. Look at it with item 11 (direct-to-display)
-- **Every reinstall asks for camera and microphone access again** because `install.sh` signs ad hoc, so macOS treats each build as a new app; the viewer waits on "Requesting capture access…" until the prompt is answered. A stable signing identity (item 16) fixes it
+- **Every reinstall asks for camera and microphone access again** because `install.sh` signs ad hoc, so macOS treats each build as a new app; the viewer waits on "Requesting capture access…" until the prompt is answered. A stable signing identity (item 16) fixes it. Confirmed: an ad-hoc build's designated requirement is `cdhash H"…"`, a hash of that build, and it differed between the installed app and every new build checked
 
 ## Part 2 — Improvements (after the bugs, in order)
 
@@ -66,7 +66,7 @@ Still open:
 | 13 | **Next-gen frame generation** (tested: keep Apple ML; see status) — try `VTFrameRateConversion` / `VTOpticalFlow` and macOS 26 `MTLFXFrameInterpolator` against the current engines on the reference | Potentially cleaner motion at lower latency; the replay lab makes the comparison fair | M–L |
 | 14 | **Real latency measurement** — glass-to-glass with iPhone 240 fps slow-mo (controller press → screen change), 10 presses per mode | Today's figures measure only inside the app; this gives the real number for the README | S |
 | 15 | **Game-trained super-resolution model** — train a small Core ML upscaler on paired 1080p/1440p frames from item 12 | A model trained on this console's output could beat generic upscalers | L |
-| 16 | **CI and releases** — GitHub Actions build plus tests on every push; a signed, notarized DMG | Nobody else can install it today without Xcode | M |
+| 16 | **CI and releases** (built; see status) — GitHub Actions build plus tests on every push; a signed, notarized DMG | Nobody else can install it today without Xcode | M |
 | 17 | **iPad version** — iPadOS 17+ supports USB capture cards | Plug the card into an iPad and play anywhere | L |
 
 Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
@@ -118,3 +118,12 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 - **Options, not done.** Each changes the app, so it needs a reinstall, the camera prompt and a live check:
   1. When Apple ML can't run, fall back to VideoToolbox optical flow + the app's synthesis instead of Metal optical flow "quality": +2.4 dB at 1080p, ~19 ms with conversions. **Probably not worth it.** Apple ML refuses input above 1080p (the session starts, then every request fails with "Processor is not initialized"; checked at 1440p and 4K), so above 1080p is where the fallback matters. There VideoToolbox's flow takes 37 ms at 1440p and 39 ms at 4K (flow 480×270; timed on test patterns: at 1080p the same probe took 16 ms, where real frames took under 14 ms including synthesis): over the 33 ms a 30 fps game allows before conversion and synthesis. At 1080p the fallback only runs if an Apple ML session fails. The simpler change is the "fast" fallback proposed under item 10.
   2. Seed the Metal engine's fine search with VideoToolbox's coarse flow. That could fix both weaknesses (large motions for Metal, small ones for VideoToolbox). Needs shader work; the lab can score it.
+
+**16. CI and releases: built; signing and CI's first run wait on you.**
+
+- **CI** (`.github/workflows/ci.yml`): every push and pull request, on GitHub's `macos-26` runner (its default Xcode 26; the workflow prints the exact version, and `XCODE_APP` pins another). Fetches the Metal toolchain if missing, generates the project with xcodegen, runs `xcodebuild test`, and uploads the results on failure. Its exact steps pass in a fresh clone on this Mac (68 tests). **Not run on GitHub yet** (needs a push). Unknown until then: whether the runner VM's GPU handles the renderer, optical-flow and Apple ML tests. If any fail there for lack of hardware, they'll get a visible skip with a reason after that first run, not a silent pass.
+- **Camera prompt on every reinstall:** `install.sh` now always re-signs (hardened runtime, entitlements). It uses a Developer ID or Apple Development identity if there is one, else "CastLight Local Signing" (`scripts/make-signing-identity.sh`: self-signed, this Mac only, nothing sent anywhere), else ad hoc with a warning that names the fix. **Not verified with a real identity:** this Mac has none yet. Pass: two builds in a row show the same `designated =>` requirement with a certificate clause instead of a cdhash, and the second install doesn't ask for access.
+- **Release DMG** (`scripts/release.sh`):
+  - `--local` checked: the DMG verifies and mounts; the app inside has a valid signature, is arm64 only, carries the version and build number (commit count), and keeps the camera and microphone entitlements. Gatekeeper rejects it, as expected without a Developer ID.
+  - The Developer ID + notarization path is untested: it needs an Apple Developer Program membership.
+  - `.github/workflows/release.yml`: pushing a `v*` tag builds the DMG and attaches it to a **draft** release. It is signed and notarized when the Developer ID secrets exist, otherwise it's the `--local` build. Untested until a tag is pushed.

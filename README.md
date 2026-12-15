@@ -159,7 +159,7 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 ## Requirements, Build & Install
 
 - **macOS 15.0+** (Apple Silicon recommended; `VTLowLatencyFrameInterpolation` & `VTLowLatencySuperResolutionScaler` require macOS 26+)
-- **Xcode 16+ / 26+** and [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+- **Xcode 26+** (the code uses macOS 26 SDK APIs) with its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain` if `xcrun -f metal` finds nothing), and [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
 ### Install directly to `/Applications/CastLight.app`
 
@@ -169,7 +169,28 @@ cd CastLight
 ./scripts/install.sh
 ```
 
-`./scripts/install.sh` generates the Xcode project from `project.yml`, builds the `Release` configuration, installs `/Applications/CastLight.app` (keeping Camera & Microphone TCC permissions anchored to a stable app path), and registers it with LaunchServices.
+`./scripts/install.sh` generates the Xcode project from `project.yml`, builds the `Release` configuration, installs `/Applications/CastLight.app`, signs it, and registers it with LaunchServices.
+
+macOS remembers the camera and microphone permission by the app's code signature, not its path. With no signing certificate the app is signed ad hoc, whose signature changes with every build, so macOS asks again after each install (`install.sh` warns when this happens). Any stable identity fixes it: a Developer ID or Apple Development certificate if you have one (picked automatically, or set `CASTLIGHT_SIGN_IDENTITY`), or a local self-signed one:
+
+```bash
+./scripts/make-signing-identity.sh   # once: "CastLight Local Signing" in your login keychain, for this Mac only
+```
+
+After that, macOS asks once more on the next install and then remembers.
+
+### Release DMG
+
+```bash
+./scripts/release.sh --local          # DMG for this Mac (not notarized): dist/CastLight-<version>-local.dmg
+./scripts/release.sh --version 1.0.0  # signed with Developer ID, notarized and stapled: dist/CastLight-1.0.0.dmg
+```
+
+The notarized build needs an Apple Developer Program membership: its Developer ID Application certificate in your keychain and notarization credentials (`xcrun notarytool store-credentials castlight-notary …`, or an App Store Connect API key). The `--local` DMG opens on this Mac; other Macs block it until it's allowed in System Settings → Privacy & Security.
+
+### CI and releases
+
+GitHub Actions builds and runs the tests on every push and pull request (`.github/workflows/ci.yml`, `macos-26` runner, the same commands as above). Pushing a `v*` tag builds the DMG with `release.sh` and attaches it to a draft release for you to check and publish (`.github/workflows/release.yml`). It's signed and notarized when the Developer ID secrets listed in that file are set; otherwise it's the `--local` build.
 
 ### Manual Build & Unit Tests
 

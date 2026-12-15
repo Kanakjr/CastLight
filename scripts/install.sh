@@ -8,6 +8,7 @@ DEST_APP="/Applications/$APP_NAME"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+source "$ROOT_DIR/scripts/lib-signing.sh"
 
 echo "==> Regenerating Xcode project via xcodegen..."
 cd "$ROOT_DIR"
@@ -37,10 +38,13 @@ rm -rf "$DEST_APP"
 ditto "$BUILD_APP" "$DEST_APP"
 xattr -cr "$DEST_APP" >/dev/null 2>&1 || true
 
-if ! codesign --verify --deep --strict "$DEST_APP" >/dev/null 2>&1; then
-  echo "==> Applying ad-hoc signature with entitlements..."
-  codesign --force --deep --sign - --entitlements "$ROOT_DIR/Resources/CastLight.entitlements" "$DEST_APP"
-fi
+# Always re-sign: with a stable identity macOS keeps the camera and microphone permission across installs
+# (see scripts/lib-signing.sh); ad hoc only when there is none.
+castlight_pick_identity
+echo "==> Signing ($CASTLIGHT_SIGN_NAME)..."
+codesign --force --options runtime --entitlements "$ROOT_DIR/Resources/CastLight.entitlements" \
+  --sign "$CASTLIGHT_SIGN_ID" "$DEST_APP"
+codesign --verify --strict "$DEST_APP"
 
 if [[ -x "$LSREGISTER" ]]; then
   "$LSREGISTER" -f "$DEST_APP" >/dev/null 2>&1 || true
@@ -48,5 +52,6 @@ fi
 
 echo "==> Verifying bundle contents..."
 codesign -dvv "$DEST_APP" 2>&1 | grep -E "Identifier=|Signature=|Authority=" || true
+castlight_report_requirement "$DEST_APP"
 ls -la "$DEST_APP/Contents/Resources/default.metallib" "$DEST_APP/Contents/Info.plist"
 echo "Done: $DEST_APP installed."
