@@ -26,6 +26,24 @@ if [[ ! -d "$BUILD_APP" ]]; then
   exit 1
 fi
 
+# Sign a staged copy first. The installed app is replaced only once the new one is signed and verified, so a
+# signing failure (say, the keychain dialog denied) leaves the working app in place.
+# Always re-sign: with a stable identity macOS keeps the camera and microphone permission across installs
+# (see scripts/lib-signing.sh); ad hoc only when there is none.
+STAGED_APP="$ROOT_DIR/build/install-stage/$APP_NAME"
+rm -rf "$ROOT_DIR/build/install-stage"
+mkdir -p "$ROOT_DIR/build/install-stage"
+ditto "$BUILD_APP" "$STAGED_APP"
+xattr -cr "$STAGED_APP" >/dev/null 2>&1 || true
+castlight_pick_identity
+echo "==> Signing ($CASTLIGHT_SIGN_NAME)..."
+if [[ "$CASTLIGHT_SIGN_ID" != "-" ]]; then
+  echo "    The first time, macOS may ask whether codesign may use this key."
+fi
+codesign --force --options runtime --entitlements "$ROOT_DIR/Resources/CastLight.entitlements" \
+  --sign "$CASTLIGHT_SIGN_ID" "$STAGED_APP"
+codesign --verify --strict "$STAGED_APP"
+
 if pgrep -x "CastLight" >/dev/null 2>&1; then
   echo "==> Quitting running CastLight instance..."
   osascript -e 'tell application "CastLight" to quit' >/dev/null 2>&1 || true
@@ -35,15 +53,7 @@ fi
 
 echo "==> Installing to $DEST_APP..."
 rm -rf "$DEST_APP"
-ditto "$BUILD_APP" "$DEST_APP"
-xattr -cr "$DEST_APP" >/dev/null 2>&1 || true
-
-# Always re-sign: with a stable identity macOS keeps the camera and microphone permission across installs
-# (see scripts/lib-signing.sh); ad hoc only when there is none.
-castlight_pick_identity
-echo "==> Signing ($CASTLIGHT_SIGN_NAME)..."
-codesign --force --options runtime --entitlements "$ROOT_DIR/Resources/CastLight.entitlements" \
-  --sign "$CASTLIGHT_SIGN_ID" "$DEST_APP"
+ditto "$STAGED_APP" "$DEST_APP"
 codesign --verify --strict "$DEST_APP"
 
 if [[ -x "$LSREGISTER" ]]; then
