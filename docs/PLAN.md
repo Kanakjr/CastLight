@@ -63,7 +63,7 @@ Still open:
 | 10 | **Replay lab** — run the reference through any upscaler or frame-gen setting offline, frame-exact, and export metrics plus side-by-side images | Every later change gets an objective before/after on the same frames instead of "looks better live" | M |
 | 11 | **Fullscreen direct-to-display** — opaque layer, hidden cursor, and the toolbar and stats auto-hide | macOS can skip the compositor, which saves about a frame of latency, and gives a clean picture | S–M |
 | 12 | **Ground-truth upscaler test** — capture the same scenes at native 1440p30 and at 1080p, then score each upscaler against real 1440p | Settles "which upscaler is best" with numbers, not opinion; the card supports 2K@30 | M |
-| 13 | **Next-gen frame generation** — try `VTFrameRateConversion` / `VTOpticalFlow` and macOS 26 `MTLFXFrameInterpolator` against the current engines on the reference | Potentially cleaner motion at lower latency; the replay lab makes the comparison fair | M–L |
+| 13 | **Next-gen frame generation** (tested: keep Apple ML; see status) — try `VTFrameRateConversion` / `VTOpticalFlow` and macOS 26 `MTLFXFrameInterpolator` against the current engines on the reference | Potentially cleaner motion at lower latency; the replay lab makes the comparison fair | M–L |
 | 14 | **Real latency measurement** — glass-to-glass with iPhone 240 fps slow-mo (controller press → screen change), 10 presses per mode | Today's figures measure only inside the app; this gives the real number for the README | S |
 | 15 | **Game-trained super-resolution model** — train a small Core ML upscaler on paired 1080p/1440p frames from item 12 | A model trained on this console's output could beat generic upscalers | L |
 | 16 | **CI and releases** — GitHub Actions build plus tests on every push; a signed, notarized DMG | Nobody else can install it today without Xcode | M |
@@ -99,3 +99,22 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
     - VT's path goes through the app's own `VTSuperResolution`, so this also clears the live path.
   - Every output is softer than the real frame (gradient energy 0.42–1.02 of it).
   - PSNR penalises sharpening that people may still prefer. The numbers rank fidelity, not taste: judge the crops by eye, and use item 12 (real 1440p ground truth) for the live 1080p → 1440p case.
+
+**13. Next-gen frame generation: tested in the replay lab; nothing beats Apple ML enough to switch.** Three Apple engines the app doesn't use were added to the lab (test code only; the app is unchanged). They take 64-bit half-float RGBA, so frames go yuvs → RGBA → engine → yuvs through VideoToolbox and then the app's own renderer, like ground truth; that round trip alone scores 68.9 dB, so it doesn't affect the results. Results (`2026-12-15_10-21-33`, same 12 samples, middle frame from the frames 66 ms either side):
+
+| Engine | PSNR | SSIM | Time |
+|---|---|---|---|
+| VideoToolbox frame rate conversion, normal | 30.4 dB | 0.849 | 26 ms + ~5 ms colour conversion |
+| VideoToolbox frame rate conversion, quality | 30.4 dB | 0.849 | 42 ms + ~5 ms |
+| Apple ML (`VTLowLatencyFrameInterpolation`, the app's engine) | 30.2 dB | 0.843 | 16 ms, conversions included |
+| VideoToolbox optical flow + the app's synthesis kernel | 28.7 dB | 0.838 | 14 ms + ~5 ms |
+| Metal optical flow, fast (the app's fallback engine) | 26.2 dB | 0.754 | 9 ms |
+| MetalFX frame interpolation | 21.3 dB | 0.622 | 14 ms (outputs the later frame) |
+
+- **Frame rate conversion** scores best, but only 0.26 dB above Apple ML (it wins 8 of 12 samples and loses 4), at about twice the time. That's ~15 ms more latency on every generated frame for a difference you won't see. Quality priority adds nothing (within 0.05 dB) at 1.6× the time. **Keep Apple ML.**
+- **VideoToolbox optical flow into the app's own synthesis kernel** beats the Metal engine by 2.4 dB and wins 11 of 12 samples. It loses the calmest sample by 3 dB: VideoToolbox's flow is only 1/8 resolution (240×135 for 1080p), so small motions blur, and it streaks at the right edge. So about 2.4 dB of the Metal engine's 3.9 dB gap to Apple ML is its motion search; the other ~1.5 dB is synthesis and flow resolution. Flow units and direction were found from the data: values are in flow pixels (×8 for full resolution), forward = earlier → later, by a 4.6 dB margin over the next convention.
+- **MetalFX frame interpolation** returned the later frame unchanged (99 dB against it) in all 8 setups tried: motion in pixels or normalised, either sign, history reset or primed with the earlier frame. It's built around a game's own depth, motion vectors and camera data; on captured video it does nothing. Dropped.
+- Checks: every row scores best unshifted, bias within 0.3 of 255, and the upscaler scores are identical to the earlier runs.
+- **Options, not done.** Each changes the app, so it needs a reinstall, the camera prompt and a live check:
+  1. When Apple ML can't run (input above 1080p, or a failed session), fall back to VideoToolbox optical flow + the app's synthesis instead of Metal optical flow "quality": +2.4 dB, ~19 ms with conversions, and VideoToolbox's flow works up to 8K. The simpler alternative is the "fast" fallback proposed under item 10.
+  2. Seed the Metal engine's fine search with VideoToolbox's coarse flow. That could fix both weaknesses (large motions for Metal, small ones for VideoToolbox). Needs shader work; the lab can score it.

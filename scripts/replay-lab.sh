@@ -6,7 +6,8 @@
 #   scripts/replay-lab.sh [reference.mov]
 #
 # Optional environment: CASTLIGHT_LAB_OUT (output folder), CASTLIGHT_LAB_SAMPLES (12), CASTLIGHT_LAB_STRIDE (240
-# unique frames between samples), CASTLIGHT_LAB_SKIP (90), CASTLIGHT_LAB_IMAGES (3).
+# unique frames between samples), CASTLIGHT_LAB_SKIP (90), CASTLIGHT_LAB_IMAGES (3), CASTLIGHT_LAB_PARTS
+# ("upscalers", "framegen" or both, the default).
 # The tests run inside a test copy of the app, so a running CastLight is quit first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,7 +19,7 @@ mkdir -p "$OUT"
 osascript -e 'tell application id "app.castlight.CastLight" to quit' >/dev/null 2>&1 || true
 
 export TEST_RUNNER_CASTLIGHT_REFERENCE="$REF" TEST_RUNNER_CASTLIGHT_LAB_OUT="$OUT"
-for v in SAMPLES STRIDE SKIP IMAGES; do
+for v in SAMPLES STRIDE SKIP IMAGES PARTS; do
   name="CASTLIGHT_LAB_$v"
   [ -n "${!name:-}" ] && export "TEST_RUNNER_$name=${!name}"
 done

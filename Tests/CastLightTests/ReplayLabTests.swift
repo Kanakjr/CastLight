@@ -56,6 +56,8 @@ struct ReplayLabTests {
         var lowFrequencyPSNR: Double? = nil
         var bestShift: String? = nil
         var bestShiftGainDB: Double? = nil
+        /// Which samples the per-sample arrays belong to (an engine can fail on some).
+        var samples: [Int]? = nil
     }
 
     struct Report: Codable {
@@ -66,6 +68,9 @@ struct ReplayLabTests {
         let frameGen: [Score]
         let calibrationPhase0PSNR: Double?
         let notes: [String]
+        /// Earlier frame through VideoToolbox yuvs → 64-bit RGBA half → yuvs and the app's renderer, against the same
+        /// frame rendered directly: the colour cost of the path the item 13 engines go through.
+        var colourRoundTripPSNR: Double? = nil
     }
 
     // MARK: Test
@@ -80,6 +85,8 @@ struct ReplayLabTests {
         let stride = Int(env["CASTLIGHT_LAB_STRIDE"] ?? "") ?? 240
         let skip = Int(env["CASTLIGHT_LAB_SKIP"] ?? "") ?? 90
         let imageCount = Int(env["CASTLIGHT_LAB_IMAGES"] ?? "") ?? 3
+        // "upscalers", "framegen" or both (default), to rerun one half quickly.
+        let parts = env["CASTLIGHT_LAB_PARTS"].map { $0.lowercased() } ?? "upscalers,framegen"
 
         let runs = try await LabFrames.uniqueRuns(url: URL(fileURLWithPath: refPath), run: 3, count: samples,
                                                   stride: stride, skip: skip)
@@ -107,23 +114,32 @@ struct ReplayLabTests {
         let imageSamples = Array(infos.sorted { $0.motion > $1.motion }.prefix(imageCount).map(\.sample))
 
         var notes: [String] = []
-        let upscalers = try upscalerScores(renderer, runs: runs, truth: truth, truthLuma: truthLuma,
+        var upscalers: [Score] = [], frameGen: [Score] = []
+        var calibration: Double?, roundTrip: Double?
+        if parts.contains("upscalers") {
+            upscalers = try upscalerScores(renderer, runs: runs, truth: truth, truthLuma: truthLuma,
                                            truthSharpness: truthSharpness, imageSamples: imageSamples, out: out,
                                            notes: &notes)
-        let (frameGen, calibration) = try await frameGenScores(renderer, runs: runs, before: before, truth: truth,
-                                                               after: after, truthLuma: truthLuma,
-                                                               imageSamples: imageSamples, out: out, notes: &notes)
+        }
+        if parts.contains("framegen") {
+            (frameGen, calibration, roundTrip) = try await frameGenScores(renderer, runs: runs, before: before,
+                                                                          truth: truth, after: after,
+                                                                          truthLuma: truthLuma,
+                                                                          imageSamples: imageSamples, out: out,
+                                                                          notes: &notes)
+        }
 
         let stamp = ISO8601DateFormatter().string(from: Date())
-        let report = Report(reference: refPath, created: stamp, samples: infos, upscalers: upscalers,
+        var report = Report(reference: refPath, created: stamp, samples: infos, upscalers: upscalers,
                             frameGen: frameGen, calibrationPhase0PSNR: calibration, notes: notes)
+        report.colourRoundTripPSNR = roundTrip
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(report).write(to: out.appendingPathComponent("report.json"))
         try Self.markdown(report, width: w, height: h).write(to: out.appendingPathComponent("report.md"),
                                                              atomically: true, encoding: .utf8)
         print("REPLAY LAB: \(out.path)")
-        #expect(!upscalers.isEmpty && !frameGen.isEmpty)
+        #expect(parts.contains("upscalers") == !upscalers.isEmpty && parts.contains("framegen") == !frameGen.isEmpty)
     }
 
     // MARK: Upscalers
@@ -172,32 +188,24 @@ struct ReplayLabTests {
                 notes.append("\(p.name): render failed")
                 continue
             }
-            var psnr: [Double] = [], ssim: [Double] = [], sharp: [Double] = [], bias: [Double] = [], low: [Double] = []
-            var shiftScores: [String: [Double]] = [:]
+            var psnr: [Double] = [], ssim: [Double] = [], sharp: [Double] = []
+            var checks = Checks()
             for (i, r) in results.enumerated() {
                 let img = LabImage(bgra: r.pixelBuffer)
                 let luma = img.luma
                 psnr.append(LabImage.psnr(luma, truthLuma[i]))
                 ssim.append(LabImage.ssim(luma, truthLuma[i], w, h))
                 sharp.append(Double(LabImage.gradientEnergy(luma, w, h)) / max(truthSharpness[i], 1e-9))
-                bias.append(LabImage.meanSigned(luma, truthLuma[i]))
-                low.append(LabImage.psnr(LabImage.boxDown(luma, w, h, 8), LabImage.boxDown(truthLuma[i], w, h, 8)))
-                for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    shiftScores["\(dx),\(dy)", default: []].append(LabImage.shiftedPSNR(luma, truthLuma[i], w, h, dx: dx, dy: dy))
-                }
+                checks.add(luma, truthLuma[i], w, h)
                 if let rect = cropRects[i] { crops[i]?.append((p.name, img.cropped(rect))) }
             }
-            let shiftMeans = shiftScores.mapValues { Self.mean($0) }
-            let best = shiftMeans.max { $0.value < $1.value }!
             var score = Score(name: p.name, detail: results.last?.label ?? "",
                               psnr: Self.mean(psnr), ssim: Self.mean(ssim),
                               psnrPerSample: psnr, ssimPerSample: ssim,
                               msMedian: Self.median(results.map(\.gpuMs)),
                               sharpnessVsTruth: Self.mean(sharp))
-            score.biasLuma = Self.mean(bias)
-            score.lowFrequencyPSNR = Self.mean(low)
-            score.bestShift = best.key
-            score.bestShiftGainDB = best.value - shiftMeans["0,0"]!
+            checks.apply(to: &score)
+            score.samples = Array(0..<results.count)
             scores.append(score)
         }
         for s in imageSamples {
@@ -224,7 +232,7 @@ struct ReplayLabTests {
 
     private func frameGenScores(_ renderer: MetalVideoRenderer, runs: [[LabFrames.Frame]], before: [LabImage],
                                 truth: [LabImage], after: [LabImage], truthLuma: [[Float]], imageSamples: [Int],
-                                out: URL, notes: inout [String]) async throws -> ([Score], Double?) {
+                                out: URL, notes: inout [String]) async throws -> ([Score], Double?, Double?) {
         let w = truth[0].width, h = truth[0].height
         let plain = Self.config(.off, sharpness: 0, deband: false)
         let flow = try OpticalFlowEngine(device: renderer.device, library: renderer.shaderLibrary)
@@ -278,6 +286,15 @@ struct ReplayLabTests {
             }
         }
 
+        var roundTrip: Double?
+        if #available(macOS 26.0, *) {
+            let next = try nextGenOutputs(renderer, runs: runs, before: before, truthLuma: truthLuma, notes: &notes)
+            roundTrip = next.roundTrip
+            for row in next.rows {
+                for i in 0..<runs.count { add(row.name, row.detail, i, row.images[i], row.ms[i] ?? 0) }
+            }
+        }
+
         var scores: [Score] = []
         var crops: [Int: [(String, LabImage)]] = [:]
         var diffs: [Int: [(String, LabImage)]] = [:]
@@ -292,12 +309,15 @@ struct ReplayLabTests {
         }
         for name in order {
             guard let o = outputs[name] else { continue }
-            var psnr: [Double] = [], ssim: [Double] = []
+            var psnr: [Double] = [], ssim: [Double] = [], scored: [Int] = []
+            var checks = Checks()
             for i in 0..<runs.count {
                 guard let img = o.images[i] else { continue }
                 let luma = img.luma
                 psnr.append(LabImage.psnr(luma, truthLuma[i]))
                 ssim.append(LabImage.ssim(luma, truthLuma[i], w, h))
+                checks.add(luma, truthLuma[i], w, h)
+                scored.append(i)
                 if let r = cropRects[i] {
                     if name != "Repeat" { crops[i]?.append((name, img.cropped(r))) }
                     diffs[i]?.append(("Error: \(name)", LabImage.difference(img.cropped(r), truth[i].cropped(r), gain: 4)))
@@ -305,19 +325,213 @@ struct ReplayLabTests {
             }
             if psnr.count < runs.count { notes.append("\(name): produced \(psnr.count) of \(runs.count) frames") }
             guard !psnr.isEmpty else { continue }
-            scores.append(Score(name: name, detail: o.detail, psnr: Self.mean(psnr), ssim: Self.mean(ssim),
-                                psnrPerSample: psnr, ssimPerSample: ssim, msMedian: Self.median(o.ms),
-                                sharpnessVsTruth: nil))
+            var score = Score(name: name, detail: o.detail, psnr: Self.mean(psnr), ssim: Self.mean(ssim),
+                              psnrPerSample: psnr, ssimPerSample: ssim, msMedian: Self.median(o.ms),
+                              sharpnessVsTruth: nil)
+            checks.apply(to: &score)
+            score.samples = scored
+            scores.append(score)
         }
         for s in imageSamples {
             try LabImage.writeGrid((crops[s] ?? []) + (diffs[s] ?? []), columns: 4, scale: 2,
                                    to: out.appendingPathComponent(String(format: "framegen_sample%02d.png", s)))
         }
         notes.append("Frame gen: crops are the 320×180 region with the most motion, shown 2×; error tiles are |output − real middle| × 4")
-        return (scores, calibration.isEmpty ? nil : Self.mean(calibration))
+        return (scores, calibration.isEmpty ? nil : Self.mean(calibration), roundTrip)
+    }
+
+    // MARK: Item 13 engines (ReplayLabEngines.swift)
+
+    struct NextGenRow {
+        let name: String
+        let detail: String
+        var images: [LabImage?]
+        var ms: [Double?]
+    }
+
+    /// VideoToolbox frame rate conversion, VideoToolbox optical flow + the app's synthesis, and MetalFX frame
+    /// interpolation. VideoToolbox's flow units and direction, and MetalFX's motion convention, are found here from
+    /// the data (the right one wins by a wide margin) and written to the notes.
+    @available(macOS 26.0, *)
+    private func nextGenOutputs(_ renderer: MetalVideoRenderer, runs: [[LabFrames.Frame]], before: [LabImage],
+                                truthLuma: [[Float]], notes: inout [String]) throws -> (rows: [NextGenRow], roundTrip: Double?) {
+        let w = before[0].width, h = before[0].height, n = runs.count
+        let plain = Self.config(.off, sharpness: 0, deband: false)
+        guard let colour = LabColour(width: w, height: h) else {
+            notes.append("Item 13 engines skipped: no VideoToolbox pixel transfer")
+            return ([], nil)
+        }
+        func show(_ rgb: CVPixelBuffer?, like: CVPixelBuffer) -> LabImage? {
+            guard let rgb, let yuv = colour.yuv(rgb, like: like),
+                  let r = Self.render(renderer, [yuv], w, h, plain).first else { return nil }
+            return LabImage(bgra: r.pixelBuffer)
+        }
+        var rows: [NextGenRow] = []
+        func put(_ name: String, _ detail: String, _ i: Int, _ img: LabImage?, _ ms: Double) {
+            if !rows.contains(where: { $0.name == name }) {
+                rows.append(NextGenRow(name: name, detail: detail, images: Array(repeating: nil, count: n),
+                                       ms: Array(repeating: nil, count: n)))
+            }
+            let k = rows.firstIndex { $0.name == name }!
+            rows[k].images[i] = img
+            rows[k].ms[i] = img == nil ? nil : ms
+        }
+
+        let frc = [(LabFrameRateConversion(width: w, height: h, quality: false), "normal"),
+                   (LabFrameRateConversion(width: w, height: h, quality: true), "quality")]
+        let vtFlow = [(LabVTOpticalFlow(width: w, height: h, quality: false), "normal"),
+                      (LabVTOpticalFlow(width: w, height: h, quality: true), "quality")]
+        for (e, q) in frc where e == nil { notes.append("VT frame rate conversion (\(q)) not available") }
+        for (e, q) in vtFlow where e == nil { notes.append("VT optical flow (\(q)) not available") }
+        let warp = try LabFlowWarp(device: renderer.device, library: renderer.shaderLibrary, width: w, height: h)
+        let metalFX = LabMetalFXInterpolator(warp: warp)
+        if metalFX == nil { notes.append("MetalFX frame interpolator could not be created") }
+        if let f = vtFlow[0].0 { notes.append("VT optical flow size: \(f.flowWidth)×\(f.flowHeight) for \(w)×\(h)") }
+
+        // First requests load models; give them time once so the timed runs don't include it.
+        if let a = colour.rgb(runs[0][0].pixelBuffer), let b = colour.rgb(runs[0][2].pixelBuffer) {
+            let (ta, tb) = (runs[0][0].ptsNs, runs[0][2].ptsNs)
+            for (e, _) in frc { _ = e?.interpolate(a, b, earlierPTS: ta, laterPTS: tb, timeout: 30) }
+            for (f, _) in vtFlow { _ = f?.flow(a, b, earlierPTS: ta, laterPTS: tb, timeout: 30) }
+        }
+
+        // Pass 1: frame rate conversion, flows, colour round trip, and the flow convention search.
+        var roundTrip: [Double] = []
+        var flows: [[(forward: CVPixelBuffer, backward: CVPixelBuffer, ms: Double)?]] = []
+        var conventionPSNR: [LabFlowWarp.Convention: [Double]] = [:]
+        let conventions = [1, -1, 8, -8].flatMap { s in
+            [false, true].map { LabFlowWarp.Convention(scale: Float(s), swapped: $0) }
+        }
+        var frcErrors: [String: String] = [:]
+        var conversionMs: [Double] = []
+        for (i, run) in runs.enumerated() {
+            let like = run[0].pixelBuffer
+            let t0 = CACurrentMediaTime()
+            let a = colour.rgb(run[0].pixelBuffer)
+            conversionMs.append((CACurrentMediaTime() - t0) * 1000)
+            guard let a, let b = colour.rgb(run[2].pixelBuffer) else {
+                notes.append("Sample \(i): VideoToolbox colour conversion failed")
+                flows.append([nil, nil])
+                continue
+            }
+            if let img = show(a, like: like) { roundTrip.append(LabImage.psnr(img.luma, before[i].luma)) }
+            for (e, q) in frc {
+                guard let e else { continue }
+                let r = e.interpolate(a, b, earlierPTS: run[0].ptsNs, laterPTS: run[2].ptsNs)
+                if let err = r.error { frcErrors[q] = err.localizedDescription }
+                put("VT frame rate conversion (\(q))", "VTFrameRateConversion, \(q) priority", i,
+                    show(r.output, like: like), r.ms)
+            }
+            let f = vtFlow.map { $0.0?.flow(a, b, earlierPTS: run[0].ptsNs, laterPTS: run[2].ptsNs) }
+            flows.append(f)
+            guard let fn = f[0] else { continue }
+            for c in conventions {
+                guard warp.loadFlow(earlierRGB: a, laterRGB: b, forward: fn.forward, backward: fn.backward,
+                                    convention: c) != nil,
+                      let s = warp.synthesize(earlierRGB: a, laterRGB: b, phase: 0.5),
+                      let img = show(s.0, like: like) else { continue }
+                conventionPSNR[c, default: []].append(LabImage.psnr(img.luma, truthLuma[i]))
+            }
+        }
+        notes.append(String(format: "Times for the VideoToolbox engines are the processor alone; each frame also has to be converted to 64-bit RGBA half (%.1f ms median here). The Apple ML time includes converting both frames to 420v.", Self.median(conversionMs)))
+        for (q, e) in frcErrors.sorted(by: { $0.key < $1.key }) { notes.append("VT frame rate conversion (\(q)) error: \(e)") }
+        let ranked = conventionPSNR.filter { $0.value.count == flows.compactMap { $0[0] }.count }
+            .map { ($0.key, Self.mean($0.value)) }.sorted { $0.1 > $1.1 }
+        if !ranked.isEmpty {
+            notes.append("VT optical flow convention (mean PSNR through the app's synthesis): "
+                + ranked.map { String(format: "%@ %.2f dB", $0.0.description, $0.1) }.joined(separator: ", ")
+                + "; using \(ranked[0].0)")
+        }
+
+        // Pass 2: the app's synthesis on VideoToolbox flow, and the MetalFX motion convention search.
+        let deltaTime = Float(runs[0][2].ptsNs - runs[0][0].ptsNs) / 1e9
+        let motionScales: [(String, SIMD2<Float>)] = [
+            ("pixels", SIMD2(1, 1)), ("pixels, negated", SIMD2(-1, -1)),
+            ("normalised", SIMD2(1 / Float(w), 1 / Float(h))), ("normalised, negated", SIMD2(-1 / Float(w), -1 / Float(h))),
+        ]
+        var motionPSNR: [String: [Double]] = [:]
+        let primed = ", history primed"
+        if let best = ranked.first?.0 {
+            for (i, run) in runs.enumerated() {
+                let like = run[0].pixelBuffer
+                guard let a = colour.rgb(run[0].pixelBuffer), let b = colour.rgb(run[2].pixelBuffer) else { continue }
+                for (k, (_, q)) in vtFlow.enumerated() {
+                    guard let f = flows[i][k],
+                          let load = warp.loadFlow(earlierRGB: a, laterRGB: b, forward: f.forward, backward: f.backward,
+                                                   convention: best),
+                          let s = warp.synthesize(earlierRGB: a, laterRGB: b, phase: 0.5) else { continue }
+                    put("VT optical flow (\(q)) + app synthesis", "VTOpticalFlow \(q) → this app's kernels", i,
+                        show(s.0, like: like), f.ms + load + s.1)
+                }
+                guard let metalFX, let f = flows[i][0],
+                      warp.loadFlow(earlierRGB: a, laterRGB: b, forward: f.forward, backward: f.backward,
+                                    convention: best) != nil else { continue }
+                for (label, scale) in motionScales {
+                    for prime in [false, true] {
+                        guard let r = metalFX.interpolate(earlierRGB: a, laterRGB: b, motionScale: scale,
+                                                          deltaTime: deltaTime, primeHistory: prime),
+                              let img = show(r.0, like: like) else { continue }
+                        let key = label + (prime ? primed : "")
+                        motionPSNR[key, default: []].append(LabImage.psnr(img.luma, truthLuma[i]))
+                        if i == 0, label == "pixels", let later = show(b, like: like) {
+                            notes.append(String(format: "MetalFX output on sample 0%@: %.1f dB against the earlier frame, %.1f dB against the later one",
+                                                prime ? primed : "", LabImage.psnr(img.luma, before[i].luma),
+                                                LabImage.psnr(img.luma, later.luma)))
+                        }
+                    }
+                }
+            }
+        }
+        let motionRanked = motionPSNR.map { ($0.key, Self.mean($0.value), $0.value.count) }.sorted { $0.1 > $1.1 }
+        if !motionRanked.isEmpty {
+            notes.append("MetalFX motion convention (mean PSNR): "
+                + motionRanked.map { String(format: "%@ %.2f dB (%d)", $0.0, $0.1, $0.2) }.joined(separator: ", "))
+        }
+
+        // Pass 3: MetalFX with the best motion convention, kept for scoring and images.
+        if let metalFX, let best = ranked.first?.0, let key = motionRanked.first?.0,
+           let scale = motionScales.first(where: { $0.0 == (key.hasSuffix(primed) ? String(key.dropLast(primed.count)) : key) })?.1 {
+            let prime = key.hasSuffix(primed)
+            for (i, run) in runs.enumerated() {
+                guard let a = colour.rgb(run[0].pixelBuffer), let b = colour.rgb(run[2].pixelBuffer),
+                      let f = flows[i][0],
+                      let load = warp.loadFlow(earlierRGB: a, laterRGB: b, forward: f.forward, backward: f.backward,
+                                               convention: best),
+                      let r = metalFX.interpolate(earlierRGB: a, laterRGB: b, motionScale: scale, deltaTime: deltaTime,
+                                                  primeHistory: prime)
+                else { continue }
+                put("MetalFX frame interpolation", "MTLFXFrameInterpolator, VT flow as motion (\(key)), flat depth", i,
+                    show(r.0, like: run[0].pixelBuffer), f.ms + load + r.1)
+            }
+        }
+        return (rows, roundTrip.isEmpty ? nil : Self.mean(roundTrip))
     }
 
     // MARK: Helpers
+
+    /// Colour bias, low-frequency PSNR and best ±1 px shift (see `Score`).
+    struct Checks {
+        var bias: [Double] = [], low: [Double] = []
+        var shifts: [String: [Double]] = [:]
+
+        mutating func add(_ luma: [Float], _ truth: [Float], _ w: Int, _ h: Int) {
+            bias.append(LabImage.meanSigned(luma, truth))
+            low.append(LabImage.psnr(LabImage.boxDown(luma, w, h, 8), LabImage.boxDown(truth, w, h, 8)))
+            for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                shifts["\(dx),\(dy)", default: []].append(LabImage.shiftedPSNR(luma, truth, w, h, dx: dx, dy: dy))
+            }
+        }
+
+        func apply(to score: inout Score) {
+            guard !bias.isEmpty else { return }
+            let means = shifts.mapValues { ReplayLabTests.mean($0) }
+            let best = means.max { $0.value < $1.value }!
+            score.biasLuma = ReplayLabTests.mean(bias)
+            score.lowFrequencyPSNR = ReplayLabTests.mean(low)
+            score.bestShift = best.key
+            score.bestShiftGainDB = best.value - means["0,0"]!
+        }
+    }
 
     static func config(_ mode: UpscalerMode, sharpness: Int, deband: Bool) -> MetalVideoRenderer.Config {
         var cfg = MetalVideoRenderer.Config()
@@ -345,8 +559,9 @@ struct ReplayLabTests {
 
     static func markdown(_ r: Report, width: Int, height: Int) -> String {
         func row(_ s: Score, sharp: Bool) -> String {
-            let sh = sharp ? String(format: " %.2f | %+.2f | %.2f | %@ (%+.2f dB) |", s.sharpnessVsTruth ?? 0,
-                                    s.biasLuma ?? 0, s.lowFrequencyPSNR ?? 0, s.bestShift ?? "", s.bestShiftGainDB ?? 0) : ""
+            let checks = String(format: " %+.2f | %.2f | %@ (%+.2f dB) |", s.biasLuma ?? 0, s.lowFrequencyPSNR ?? 0,
+                                s.bestShift ?? "", s.bestShiftGainDB ?? 0)
+            let sh = (sharp ? String(format: " %.2f |", s.sharpnessVsTruth ?? 0) : "") + checks
             return String(format: "| %@ | %.2f | %.4f |%@ %.1f | %@ |", s.name, s.psnr, s.ssim, sh, s.msMedian, s.detail)
         }
         var md = "# Replay lab\n\nReference: `\(r.reference)`  \nRun: \(r.created)  \n"
@@ -357,19 +572,25 @@ struct ReplayLabTests {
         md += "|---|---|---|---|---|---|---|---|---|\n"
         md += r.upscalers.sorted { $0.psnr > $1.psnr }.map { row($0, sharp: true) }.joined(separator: "\n")
         md += "\n\n## Frame generation (middle frame from its neighbours, scored against the real one)\n\n"
-        md += "| Engine | PSNR dB | SSIM | ms | |\n|---|---|---|---|---|\n"
+        md += "| Engine | PSNR dB | SSIM | Bias | Low-freq PSNR | Best shift | ms | |\n|---|---|---|---|---|---|---|---|\n"
         md += r.frameGen.sorted { $0.psnr > $1.psnr }.map { row($0, sharp: false) }.joined(separator: "\n")
         let byMotion = r.samples.sorted { $0.motion < $1.motion }
         md += "\n\nPer sample, least motion first (PSNR dB):\n\n| Sample | Motion | "
         md += r.frameGen.map(\.name).joined(separator: " | ") + " |\n|---|---|" + r.frameGen.map { _ in "---|" }.joined() + "\n"
         for s in byMotion {
             md += String(format: "| %d | %.1f |", s.sample, s.motion)
-            for e in r.frameGen { md += s.sample < e.psnrPerSample.count ? String(format: " %.1f |", e.psnrPerSample[s.sample]) : " – |" }
+            for e in r.frameGen {
+                let k = (e.samples ?? Array(0..<e.psnrPerSample.count)).firstIndex(of: s.sample)
+                md += k.map { String(format: " %.1f |", e.psnrPerSample[$0]) } ?? " – |"
+            }
             md += "\n"
         }
         if let c = r.calibrationPhase0PSNR {
             md += String(format: "\n\nCalibration: Metal optical flow at phase 0 vs the earlier frame: %.1f dB ", c)
             md += "(the two colour paths agree when this is high; scores above that level can't be told apart).\n"
+        }
+        if let c = r.colourRoundTripPSNR {
+            md += String(format: "\nColour round trip for the VideoToolbox and MetalFX engines (yuvs → 64-bit RGBA half → yuvs): %.1f dB.\n", c)
         }
         md += "\nTimes depend on what else the Mac is doing; the scores don't.\n\n"
         md += r.notes.map { "- \($0)" }.joined(separator: "\n") + "\n"
