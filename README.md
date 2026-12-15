@@ -190,9 +190,9 @@ scripts/replay-lab.sh [reference.mov]
 Decodes a raw reference recording frame by frame (the same frames on every run) and scores every upscaler and frame-gen engine against ground truth taken from the recording itself:
 
 - **Upscalers:** each frame is downscaled 1080p → 720p, upscaled back through the app's own render path, and compared with the real 1080p frame.
-- **Frame generation:** each engine builds a frame from the frames either side of it and is compared with the real frame in between. "Repeat" and "Blend" are the baselines to beat.
+- **Frame generation:** each engine builds a frame from the frames either side of it and is compared with the real frame in between. "Repeat" and "Blend" are the baselines to beat. Besides the app's own engines, the lab also scores Apple engines the app doesn't use: VideoToolbox frame rate conversion, VideoToolbox optical flow fed to the app's own synthesis kernel, and the MetalFX frame interpolator.
 
-Scores are luma PSNR and SSIM. The output folder (default `~/Movies/CastLight/ReplayLab/<date>`) holds `report.md`, `report.json`, and side-by-side crops with error maps. Each profile is also checked for colour bias and ±1 px misalignment, so a low score reflects detail. A run takes about 6 minutes.
+Scores are luma PSNR and SSIM. The output folder (default `~/Movies/CastLight/ReplayLab/<date>`) holds `report.md`, `report.json`, and side-by-side crops with error maps. Each row is also checked for colour bias and ±1 px misalignment, so a low score reflects detail. A run takes about 8 minutes. To rerun one half: `CASTLIGHT_LAB_PARTS=framegen` or `upscalers`.
 
 ---
 
