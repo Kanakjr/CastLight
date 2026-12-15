@@ -49,6 +49,13 @@ struct ReplayLabTests {
         let msMedian: Double
         /// Gradient energy of the output relative to ground truth (1 = as sharp; above 1 is sharpening or ringing).
         let sharpnessVsTruth: Double?
+        /// Checks that a low score is about detail, not a colour or alignment slip in that path:
+        /// mean signed luma error (output − truth, 0–255), PSNR after averaging both down 8×, and the ±1 px shift
+        /// that scores best ("0,0" when the output is aligned) with its gain over no shift.
+        var biasLuma: Double? = nil
+        var lowFrequencyPSNR: Double? = nil
+        var bestShift: String? = nil
+        var bestShiftGainDB: Double? = nil
     }
 
     struct Report: Codable {
@@ -165,20 +172,33 @@ struct ReplayLabTests {
                 notes.append("\(p.name): render failed")
                 continue
             }
-            var psnr: [Double] = [], ssim: [Double] = [], sharp: [Double] = []
+            var psnr: [Double] = [], ssim: [Double] = [], sharp: [Double] = [], bias: [Double] = [], low: [Double] = []
+            var shiftScores: [String: [Double]] = [:]
             for (i, r) in results.enumerated() {
                 let img = LabImage(bgra: r.pixelBuffer)
                 let luma = img.luma
                 psnr.append(LabImage.psnr(luma, truthLuma[i]))
                 ssim.append(LabImage.ssim(luma, truthLuma[i], w, h))
                 sharp.append(Double(LabImage.gradientEnergy(luma, w, h)) / max(truthSharpness[i], 1e-9))
+                bias.append(LabImage.meanSigned(luma, truthLuma[i]))
+                low.append(LabImage.psnr(LabImage.boxDown(luma, w, h, 8), LabImage.boxDown(truthLuma[i], w, h, 8)))
+                for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    shiftScores["\(dx),\(dy)", default: []].append(LabImage.shiftedPSNR(luma, truthLuma[i], w, h, dx: dx, dy: dy))
+                }
                 if let rect = cropRects[i] { crops[i]?.append((p.name, img.cropped(rect))) }
             }
-            scores.append(Score(name: p.name, detail: results.last?.label ?? "",
-                                psnr: Self.mean(psnr), ssim: Self.mean(ssim),
-                                psnrPerSample: psnr, ssimPerSample: ssim,
-                                msMedian: Self.median(results.map(\.gpuMs)),
-                                sharpnessVsTruth: Self.mean(sharp)))
+            let shiftMeans = shiftScores.mapValues { Self.mean($0) }
+            let best = shiftMeans.max { $0.value < $1.value }!
+            var score = Score(name: p.name, detail: results.last?.label ?? "",
+                              psnr: Self.mean(psnr), ssim: Self.mean(ssim),
+                              psnrPerSample: psnr, ssimPerSample: ssim,
+                              msMedian: Self.median(results.map(\.gpuMs)),
+                              sharpnessVsTruth: Self.mean(sharp))
+            score.biasLuma = Self.mean(bias)
+            score.lowFrequencyPSNR = Self.mean(low)
+            score.bestShift = best.key
+            score.bestShiftGainDB = best.value - shiftMeans["0,0"]!
+            scores.append(score)
         }
         for s in imageSamples {
             try LabImage.writeGrid(crops[s] ?? [], columns: 4, scale: 2,
@@ -325,18 +345,28 @@ struct ReplayLabTests {
 
     static func markdown(_ r: Report, width: Int, height: Int) -> String {
         func row(_ s: Score, sharp: Bool) -> String {
-            let sh = sharp ? String(format: " %.2f |", s.sharpnessVsTruth ?? 0) : ""
+            let sh = sharp ? String(format: " %.2f | %+.2f | %.2f | %@ (%+.2f dB) |", s.sharpnessVsTruth ?? 0,
+                                    s.biasLuma ?? 0, s.lowFrequencyPSNR ?? 0, s.bestShift ?? "", s.bestShiftGainDB ?? 0) : ""
             return String(format: "| %@ | %.2f | %.4f |%@ %.1f | %@ |", s.name, s.psnr, s.ssim, sh, s.msMedian, s.detail)
         }
         var md = "# Replay lab\n\nReference: `\(r.reference)`  \nRun: \(r.created)  \n"
         md += "Samples: \(r.samples.count) runs of 3 unique frames at \(width)×\(height) "
         md += "(unique frames \(r.samples.map { String($0.uniqueIndex[1]) }.joined(separator: ", ")))\n\n"
         md += "## Upscalers (720p → 1080p, scored against the real 1080p frame)\n\n"
-        md += "| Profile | PSNR dB | SSIM | Sharpness vs truth | GPU ms | Renderer |\n|---|---|---|---|---|---|\n"
+        md += "| Profile | PSNR dB | SSIM | Sharpness vs truth | Bias | Low-freq PSNR | Best shift | GPU ms | Renderer |\n"
+        md += "|---|---|---|---|---|---|---|---|---|\n"
         md += r.upscalers.sorted { $0.psnr > $1.psnr }.map { row($0, sharp: true) }.joined(separator: "\n")
         md += "\n\n## Frame generation (middle frame from its neighbours, scored against the real one)\n\n"
         md += "| Engine | PSNR dB | SSIM | ms | |\n|---|---|---|---|---|\n"
         md += r.frameGen.sorted { $0.psnr > $1.psnr }.map { row($0, sharp: false) }.joined(separator: "\n")
+        let byMotion = r.samples.sorted { $0.motion < $1.motion }
+        md += "\n\nPer sample, least motion first (PSNR dB):\n\n| Sample | Motion | "
+        md += r.frameGen.map(\.name).joined(separator: " | ") + " |\n|---|---|" + r.frameGen.map { _ in "---|" }.joined() + "\n"
+        for s in byMotion {
+            md += String(format: "| %d | %.1f |", s.sample, s.motion)
+            for e in r.frameGen { md += s.sample < e.psnrPerSample.count ? String(format: " %.1f |", e.psnrPerSample[s.sample]) : " – |" }
+            md += "\n"
+        }
         if let c = r.calibrationPhase0PSNR {
             md += String(format: "\n\nCalibration: Metal optical flow at phase 0 vs the earlier frame: %.1f dB ", c)
             md += "(the two colour paths agree when this is high; scores above that level can't be told apart).\n"
@@ -531,6 +561,41 @@ struct LabImage {
             }
         }
         let mse = sum / Double(a.count)
+        return mse == 0 ? 99 : 10 * log10(255 * 255 / mse)
+    }
+
+    static func meanSigned(_ a: [Float], _ b: [Float]) -> Double {
+        var sum = 0.0
+        for i in 0..<a.count { sum += Double(a[i] - b[i]) }
+        return sum / Double(a.count)
+    }
+
+    /// Averages `k`×`k` blocks: only the coarse picture (brightness, colour, position) is left.
+    static func boxDown(_ l: [Float], _ w: Int, _ h: Int, _ k: Int) -> [Float] {
+        let ow = w / k, oh = h / k
+        var out = [Float](repeating: 0, count: ow * oh)
+        for oy in 0..<oh {
+            for ox in 0..<ow {
+                var s: Float = 0
+                for y in oy * k..<(oy + 1) * k { for x in ox * k..<(ox + 1) * k { s += l[y * w + x] } }
+                out[oy * ow + ox] = s / Float(k * k)
+            }
+        }
+        return out
+    }
+
+    /// PSNR of `a` moved by (dx, dy) pixels against `b`, over the interior both cover (a 2 px border is left out,
+    /// so every shift is scored on the same pixels).
+    static func shiftedPSNR(_ a: [Float], _ b: [Float], _ w: Int, _ h: Int, dx: Int, dy: Int) -> Double {
+        var sum = 0.0, n = 0
+        for y in 2..<(h - 2) {
+            for x in 2..<(w - 2) {
+                let d = Double(a[(y - dy) * w + (x - dx)] - b[y * w + x])
+                sum += d * d
+                n += 1
+            }
+        }
+        let mse = sum / Double(n)
         return mse == 0 ? 99 : 10 * log10(255 * 255 / mse)
     }
 

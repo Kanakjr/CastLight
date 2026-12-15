@@ -73,7 +73,7 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 
 ### Part 2 status
 
-**10. Replay lab — done.** `scripts/replay-lab.sh` (test `ReplayLabTests`, opt-in) decodes the reference in order and keeps 12 runs of 3 consecutive unique game frames spread over the 100 s. It scores every upscaler and frame-gen engine against ground truth from the recording, using the app's own render path and engines. Two full runs gave identical scores to the last digit, Apple ML engines included. Phase-0 calibration: 66 dB, so the optical-flow and renderer colour paths agree. A run takes about 4 minutes and writes `report.md`, `report.json` and side-by-side crops with error maps to `~/Movies/CastLight/ReplayLab/<date>`. First results (`2026-12-15_05-39-20`):
+**10. Replay lab — done.** `scripts/replay-lab.sh` (test `ReplayLabTests`, opt-in) decodes the reference in order and keeps 12 runs of 3 consecutive unique game frames spread over the 100 s. It scores every upscaler and frame-gen engine against ground truth from the recording, using the app's own render path and engines. Two full runs gave identical scores to the last digit, Apple ML engines included. Phase-0 calibration: 66 dB, so the optical-flow and renderer colour paths agree. A run takes about 6 minutes and writes `report.md`, `report.json` and side-by-side crops with error maps to `~/Movies/CastLight/ReplayLab/<date>`. First results (`2026-12-15_05-58-39`, same scores as `05-39-20`):
 
 - **Frame gen** (build the middle frame from the frames 66 ms either side, compare with the real one; luma PSNR / SSIM):
 
@@ -85,12 +85,17 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
   | Blend | 23.6 dB | 0.66 | — |
   | Repeat | 21.4 dB | 0.62 | — |
 
-  - Apple ML wins on all 12 samples.
-  - Metal "quality" is no better than "fast" yet takes 3× as long, more than the 33 ms between game frames.
+  - Apple ML wins on all 12 samples. The 66 ms gap is twice what the live path sees, and a fixed search radius suffers more from large motion than an ML model does, so the margin depends on motion: 3.6 dB on the six calmest samples (0.4–5.6) and 4.2 dB on the six busiest (2.1–6.7).
+  - Metal "quality" scores within 0.5 dB of "fast" on every sample, at about 3× the GPU time (times were taken under heavy background load).
   - autoSmart falls back to "quality" whenever Apple ML can't run (input above 1080p, or a failed session).
   - **Proposed:** fall back to "fast" instead.
 - **Upscalers** (720p → 1080p, compare with the real 1080p frame):
   - Best fidelity: NIS without sharpening (35.7 dB, SSIM 0.934), FSR 1 (35.6) and FSR 1 + CAS 5 (35.6).
   - The app default (NIS, sharpness 5, deband) scores 33.6. VT ML is last (33.6 alone, 32.8 with CAS).
+  - Checked to be about detail, not a slip in a colour or alignment path:
+    - every profile scores best unshifted (±1 px shifts tested);
+    - mean luma bias stays within 0.08 of 255;
+    - low-frequency PSNR (both images averaged 8× down) is 46–50 dB for all.
+    - VT's path goes through the app's own `VTSuperResolution`, so this also clears the live path.
   - Every output is softer than the real frame (gradient energy 0.42–1.02 of it).
   - PSNR penalises sharpening that people may still prefer. The numbers rank fidelity, not taste: judge the crops by eye, and use item 12 (real 1440p ground truth) for the live 1080p → 1440p case.
