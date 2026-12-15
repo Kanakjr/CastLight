@@ -84,7 +84,8 @@ struct FrameGeneratorTests {
         #expect(!FrameGenerator.isSameFrame(FrameGenerator.lumaSignature(aY), FrameGenerator.lumaSignature(cY)))
     }
 
-    @Test func appleMLSessionInterpolates720pAnd1080p() async throws {
+    @Test(.disabled(if: TestHardware.isVirtualMachine, "Apple ML frame interpolation (VideoToolbox) doesn't run in a virtual machine"))
+    func appleMLSessionInterpolates720pAnd1080p() async throws {
         guard #available(macOS 26.0, *) else { return }
         for (w, h) in [(1280, 720), (1920, 1080)] {
             let eng = VTFrameInterpolatorSession(width: w, height: h)
@@ -150,7 +151,8 @@ struct FrameGeneratorTests {
         return (log.lock.withLock { log.emits }, gen.status, gen.cadence)
     }
 
-    @Test func thirtyInSixtyGameIsDoubledOnAnEvenClock() async throws {
+    @Test(.disabled(if: TestHardware.isVirtualMachine, "needs Apple ML or a real GPU: in a virtual machine Apple ML is unavailable and the optical-flow fallback misses its 28 ms budget, so frame gen pauses"))
+    func thirtyInSixtyGameIsDoubledOnAnEvenClock() async throws {
         let pattern = (0..<72).map { 60 + ($0 / 2) * 4 }          // moves every 2nd frame
         let r = try await run(pattern)
         #expect(r.cadence == .gameLike)

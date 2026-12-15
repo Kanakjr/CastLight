@@ -52,7 +52,8 @@ struct VideoFileSourceTests {
         return url
     }
 
-    @Test func proResClipPlaysAs422WithOriginalCadence() async throws {
+    @Test(.disabled(if: TestHardware.isVirtualMachine, "real-time ProRes playback needs the hardware decoder, which a virtual machine doesn't have"))
+    func proResClipPlaysAs422WithOriginalCadence() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("castlight-clip-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = try await writeReferenceClip(in: dir)
