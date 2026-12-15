@@ -22,6 +22,10 @@ struct ViewerTelemetry {
     var audioSyncSummary = ""
     var snapshotsSaved = 0
     var diagnosticsActive = false
+    /// Size of the picture on screen, in pixels (0 until the first frame).
+    var outputHeight = 0
+    /// Average time from a frame reaching CastLight to it being on screen.
+    var latencyMs: Double = 0
 }
 
 @MainActor
@@ -171,7 +175,9 @@ final class ViewerSession: ObservableObject {
                     audioDelayMs: self.appliedAudioDelayMs,
                     audioSyncSummary: self.audioSyncSummary,
                     snapshotsSaved: curDiag?.totalSnapshotsSaved ?? 0,
-                    diagnosticsActive: curDiag != nil
+                    diagnosticsActive: curDiag != nil,
+                    outputHeight: drawDims.1,
+                    latencyMs: renderer.avgLatencyMs
                 )
 
                 let now = CACurrentMediaTime()

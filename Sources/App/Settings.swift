@@ -15,9 +15,9 @@ enum PixelFormatPreference: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .autoBestChroma: "Auto (4:2:2 YUY2 best chroma)"
-        case .yuv422: "4:2:2 Uncompressed (yuvs)"
-        case .yuv420: "4:2:0 Bi-Planar (420v, lowest USB bandwidth)"
+        case .autoBestChroma: "Automatic (best colour detail)"
+        case .yuv422: "4:2:2 (full colour detail)"
+        case .yuv420: "4:2:0 (less USB bandwidth)"
         }
     }
 }
@@ -27,8 +27,8 @@ enum ScalingMode: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .fit: "Fit (letterbox)"
-        case .zoom: "Zoom (fill, crop)"
+        case .fit: "Fit"
+        case .zoom: "Fill (crops the edges)"
         case .stretch: "Stretch"
         }
     }
@@ -39,10 +39,10 @@ enum DisplayRotation: Int, CaseIterable, Identifiable, Codable {
     var id: Int { rawValue }
     var label: String {
         switch self {
-        case .deg0: "0° (Landscape)"
-        case .deg90: "90° (TATE Right)"
-        case .deg180: "180° (Inverted)"
-        case .deg270: "270° (TATE Left)"
+        case .deg0: "None"
+        case .deg90: "90° right"
+        case .deg180: "180°"
+        case .deg270: "90° left"
         }
     }
 }
@@ -52,61 +52,11 @@ enum UpscalerMode: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .off: "Off (Bilinear)"
-        case .metalFXSpatial: "MetalFX Spatial"
-        case .fsr1: "AMD FSR 1.0 EASU + CAS"
-        case .nvidiaNIS: "NVIDIA NIS (Directional)"
-        case .videoToolboxPlusMetalFX: "VideoToolbox ML + MetalFX"
-        }
-    }
-}
-
-enum UpscaleQuickPreset: String, CaseIterable, Identifiable {
-    case nisBalanced
-    case nisCrisp
-    case metalFXSpatial
-    case fsr1Sharp
-    case vtML
-    case offRaw
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .nisBalanced: "NVIDIA NIS 5"
-        case .nisCrisp: "NVIDIA NIS 8"
-        case .metalFXSpatial: "MetalFX Spatial"
-        case .fsr1Sharp: "AMD FSR 1.0"
-        case .vtML: "VT ML + MetalFX"
-        case .offRaw: "Off (Raw 1080p)"
-        }
-    }
-    var subtitle: String {
-        switch self {
-        case .nisBalanced: "Best text & clean walls"
-        case .nisCrisp: "Max edge pop (~2.4 ms)"
-        case .metalFXSpatial: "Gritty micro-detail"
-        case .fsr1Sharp: "Ringing-free CAS 9"
-        case .vtML: "For ≤720p sources"
-        case .offRaw: "Bilinear baseline"
-        }
-    }
-    var upscaler: UpscalerMode {
-        switch self {
-        case .nisBalanced, .nisCrisp: .nvidiaNIS
-        case .metalFXSpatial: .metalFXSpatial
-        case .fsr1Sharp: .fsr1
-        case .vtML: .videoToolboxPlusMetalFX
-        case .offRaw: .off
-        }
-    }
-    var sharpness: Int {
-        switch self {
-        case .nisBalanced: 5
-        case .nisCrisp: 8
-        case .metalFXSpatial: 5
-        case .fsr1Sharp: 9
-        case .vtML: 6
-        case .offRaw: 0
+        case .off: "Off (plain scaling)"
+        case .metalFXSpatial: "MetalFX"
+        case .fsr1: "AMD FSR 1"
+        case .nvidiaNIS: "NVIDIA NIS (recommended)"
+        case .videoToolboxPlusMetalFX: "Apple ML + MetalFX (for 720p)"
         }
     }
 }
@@ -120,11 +70,11 @@ enum FrameGenEngineMode: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .off: "Off (Lowest Latency)"
-        case .autoSmart: "Auto (Apple ML ≤1080p, Optical Flow >1080p)"
-        case .appleML: "Apple ML (VideoToolbox Low-Latency)"
-        case .metalOpticalFlowQuality: "Metal Optical Flow (Quality + MetalFX)"
-        case .fastMetalOpticalFlow: "Fast GPU Optical Flow (60→120 / Low Lag)"
+        case .off: "Off"
+        case .autoSmart: "Automatic (recommended)"
+        case .appleML: "Apple ML (up to 1080p)"
+        case .metalOpticalFlowQuality: "Optical flow, quality"
+        case .fastMetalOpticalFlow: "Optical flow, fast"
         }
     }
     var shortLabel: String {
@@ -144,8 +94,8 @@ enum FrameGenTargetMode: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .thirtyFPSOnly: "Smart 30 fps Games (30→60, bypass 60 fps)"
-        case .alwaysDouble: "All Frames (30→60 & 60→120)"
+        case .thirtyFPSOnly: "30 fps games only (recommended)"
+        case .alwaysDouble: "Everything, 60 fps to 120 too"
         }
     }
 }
@@ -155,9 +105,9 @@ enum VideoRange: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .auto: "Auto (from pixel format)"
-        case .limited: "Limited (16–235, Console TV)"
-        case .full: "Full (0–255, PC RGB)"
+        case .auto: "Automatic"
+        case .limited: "Limited (TV, Xbox \"Standard\")"
+        case .full: "Full (PC RGB)"
         }
     }
 }
@@ -168,9 +118,9 @@ enum EDRExpansion: String, CaseIterable, Identifiable, Codable {
     var label: String {
         switch self {
         case .off: "Off (SDR)"
-        case .subtle: "Subtle (1.5×)"
-        case .medium: "Medium (2.5×)"
-        case .strong: "Strong (4.0×)"
+        case .subtle: "Subtle"
+        case .medium: "Medium"
+        case .strong: "Strong"
         }
     }
     var peak: Float {
@@ -193,12 +143,12 @@ enum LUTPreset: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .none: "Off (Original)"
-        case .viceWarmth: "Vice Warmth (GTA VI)"
-        case .filmicContrast: "Filmic S-Curve"
-        case .vividHDR: "Vivid Pop"
-        case .deepOLED: "Deep Blacks"
-        case .customFile: "Custom .cube File"
+        case .none: "Original"
+        case .viceWarmth: "Warm"
+        case .filmicContrast: "Film"
+        case .vividHDR: "Vivid"
+        case .deepOLED: "Deep blacks"
+        case .customFile: "Custom .cube file"
         }
     }
 }
@@ -211,10 +161,10 @@ enum RecordingCodec: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .hevc: "HEVC (H.265 Hardware)"
-        case .h264: "H.264 (Hardware)"
-        case .proRes422: "Apple ProRes 422"
-        case .proRes422HQ: "Apple ProRes 422 HQ (Reference, ~3.3 GB/min)"
+        case .hevc: "HEVC (small files)"
+        case .h264: "H.264 (plays anywhere)"
+        case .proRes422: "ProRes 422 (for editing)"
+        case .proRes422HQ: "ProRes 422 HQ (reference, about 3.3 GB a minute)"
         }
     }
     var isProRes: Bool { self == .proRes422 || self == .proRes422HQ }
@@ -262,6 +212,64 @@ enum SimulatorProfile: String, CaseIterable, Identifiable, Codable {
         case .native1080p60: 60
         }
     }
+}
+
+/// The three ways to play, in plain words. Each sets how motion is handled; picture settings are separate.
+enum PlayMode: String, CaseIterable, Identifiable {
+    case fastest, balanced, smoothest
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .fastest: "Fastest"
+        case .balanced: "Balanced"
+        case .smoothest: "Smoothest"
+        }
+    }
+    /// One line for the mode cards.
+    var tagline: String {
+        switch self {
+        case .fastest: "Lowest delay"
+        case .balanced: "30 fps games doubled to 60"
+        case .smoothest: "Even pacing, a bit more delay"
+        }
+    }
+    /// Longer help, from the live measurements in docs/PLAN.md.
+    var detail: String {
+        switch self {
+        case .fastest: "No extra frames. About 20–30 ms from capture to screen."
+        case .balanced: "Adds a frame between each pair in 30 fps games; menus and 60 fps games pass straight through. About 55–60 ms while it's adding frames."
+        case .smoothest: "Like Balanced, and shows every frame for exactly the same time. Adds up to a frame of delay."
+        }
+    }
+    /// What the mode sets. Fastest leaves the frame-gen target alone (it doesn't apply with frame gen off).
+    var motion: MotionSettings {
+        switch self {
+        case .fastest: MotionSettings(frameGen: .off, target: .thirtyFPSOnly, pacing: false, drawOnArrival: true)
+        case .balanced: MotionSettings(frameGen: .autoSmart, target: .thirtyFPSOnly, pacing: false, drawOnArrival: true)
+        case .smoothest: MotionSettings(frameGen: .autoSmart, target: .thirtyFPSOnly, pacing: true, drawOnArrival: true)
+        }
+    }
+
+    static func matching(_ m: MotionSettings) -> PlayMode? {
+        guard m.drawOnArrival else { return nil }
+        if m.frameGen == .off { return m.pacing ? nil : .fastest }
+        return allCases.first { $0.motion == m }
+    }
+
+    var symbol: String {
+        switch self {
+        case .fastest: "bolt"
+        case .balanced: "circle.lefthalf.filled"
+        case .smoothest: "water.waves"
+        }
+    }
+}
+
+struct MotionSettings: Equatable {
+    var frameGen: FrameGenEngineMode
+    var target: FrameGenTargetMode
+    var pacing: Bool
+    var drawOnArrival: Bool
 }
 
 /// Persistent user settings backed by UserDefaults.
@@ -326,90 +334,23 @@ final class AppSettings: ObservableObject {
     @AppStorage("matchDisplayRefresh") var matchDisplayRefresh = true
     /// The diagnostics overlay is for troubleshooting; the viewer starts with just the picture.
     @AppStorage("showStats") var showStats = false
+    /// Stats as the full diagnostics overlay instead of the one-line summary.
+    @AppStorage("detailedStats") var detailedStats = false
     @AppStorage("recordingCodec") var recordingCodec: RecordingCodec = .hevc
     @AppStorage("recordProcessedOutput") var recordProcessedOutput = true
 
-    func applyUpscalePreset(_ preset: UpscaleQuickPreset) {
-        upscaler = preset.upscaler
-        sharpness = preset.sharpness
+    var motion: MotionSettings {
+        MotionSettings(frameGen: frameGenMode, target: frameGenTarget, pacing: framePacing, drawOnArrival: drawOnArrival)
     }
 
-    func matches(_ preset: UpscaleQuickPreset) -> Bool {
-        upscaler == preset.upscaler && sharpness == preset.sharpness
-    }
+    /// The play mode the motion settings match, or nil if they've been set by hand in Settings.
+    var playMode: PlayMode? { PlayMode.matching(motion) }
 
-    func applyPreset(_ preset: ExperiencePreset) {
-        switch preset {
-        case .gtaFidelity1080To1440:
-            preferredWidth = 1920; preferredHeight = 1080; preferredFPS = 60
-            pixelFormatPreference = .autoBestChroma
-            upscaler = .metalFXSpatial
-            frameGenMode = .off
-            frameGenTarget = .thirtyFPSOnly
-            chromaUpsampling = true
-            deband = true
-            sharpness = 5
-            lutPreset = .viceWarmth
-            lutIntensity = 0.55
-            drawOnArrival = true
-            framePacing = false
-            audioDelayMs = 0
-        case .nativeQHD1440p30To60:
-            preferredWidth = 2560; preferredHeight = 1440; preferredFPS = 30
-            pixelFormatPreference = .autoBestChroma
-            upscaler = .metalFXSpatial
-            frameGenMode = .metalOpticalFlowQuality
-            frameGenTarget = .thirtyFPSOnly
-            chromaUpsampling = true
-            deband = true
-            sharpness = 5
-            lutPreset = .none
-            audioDelayMs = 20
-        case .competitiveZeroLag1080p60:
-            preferredWidth = 1920; preferredHeight = 1080; preferredFPS = 60
-            pixelFormatPreference = .autoBestChroma
-            upscaler = .metalFXSpatial
-            frameGenMode = .off
-            chromaUpsampling = true
-            deband = false
-            sharpness = 4
-            drawOnArrival = true
-            framePacing = false
-            audioDelayMs = 0
-        case .crisp720pMLUpscale:
-            preferredWidth = 1280; preferredHeight = 720; preferredFPS = 60
-            pixelFormatPreference = .yuv420
-            upscaler = .videoToolboxPlusMetalFX
-            frameGenMode = .appleML
-            frameGenTarget = .thirtyFPSOnly
-            chromaUpsampling = true
-            deband = true
-            sharpness = 7
-            audioDelayMs = 22
-        }
-    }
-}
-
-enum ExperiencePreset: String, CaseIterable, Identifiable {
-    case gtaFidelity1080To1440
-    case nativeQHD1440p30To60
-    case competitiveZeroLag1080p60
-    case crisp720pMLUpscale
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .gtaFidelity1080To1440: "GTA / Action Low-Lag (1080p60→1440p)"
-        case .nativeQHD1440p30To60: "Native 1440p Smooth (2K@30→60 Optical Flow)"
-        case .competitiveZeroLag1080p60: "Ultra-Low Lag Driving/FPS (1080p60 Raw)"
-        case .crisp720pMLUpscale: "720p VT ML Super-Res + 60fps"
-        }
-    }
-    var subtitle: String {
-        switch self {
-        case .gtaFidelity1080To1440: "Lowest latency 1080p60 capture + MetalFX 1440p + Vice LUT (toggle ⌘G for 30→60 ML)"
-        case .nativeQHD1440p30To60: "Captures native 2560×1440 @ 30fps on UGREEN card and interpolates to 60fps (+~20ms lag)"
-        case .competitiveZeroLag1080p60: "Direct arrival scanout, MetalFX Spatial, Frame Gen & Deband off for fastest steering/aim"
-        case .crisp720pMLUpscale: "Two-stage VideoToolbox ML 1.5× + MetalFX Spatial upscaling with 4ms ML frame gen"
-        }
+    func apply(_ mode: PlayMode) {
+        let m = mode.motion
+        frameGenMode = m.frameGen
+        frameGenTarget = m.target
+        framePacing = m.pacing
+        drawOnArrival = m.drawOnArrival
     }
 }
