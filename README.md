@@ -15,6 +15,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![YouTube Demo](https://img.shields.io/badge/YouTube-Live%20Demo-FF0000.svg?logo=youtube&logoColor=white)](https://youtu.be/qHu6ERZQTXI)
 [![Blog Story](https://img.shields.io/badge/blog-Read%20the%20build%20story-FFD700.svg)](https://kanakjr.in/blog/castlight-xbox-series-s-mac)
+[![Part 2](https://img.shields.io/badge/blog-Part%202%3A%20the%20frame--gen%20shootout-FFD700.svg)](https://kanakjr.in/blog/castlight-part-2-frame-generation)
 
 <br>
 
