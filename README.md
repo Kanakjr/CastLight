@@ -177,7 +177,7 @@ macOS remembers the camera and microphone permission by the app's code signature
 ./scripts/make-signing-identity.sh   # once: "CastLight Local Signing" in your login keychain, for this Mac only
 ```
 
-After that, macOS asks once more on the next install and then remembers.
+The first install that signs with it shows a keychain dialog asking to let `codesign` use the key; Always Allow stops that dialog coming back. After that, macOS asks for camera and microphone access once more and then remembers.
 
 ### Release DMG
 
