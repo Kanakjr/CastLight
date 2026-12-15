@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src=".github/images/icon.png" width="128" alt="CastLight app icon: a play button casting a beam of light">
+
 # CastLight
 
 ### Native macOS HDMI capture viewer with NVIDIA NIS, AMD FSR 1.0, MetalFX upscaling, CAS-style contrast-adaptive sharpening, and 2× ML / Optical-Flow frame generation for Apple Silicon.
 
 Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via a USB 3.0 UVC capture card — zero Electron, zero OBS overhead, pure Swift + Metal.
 
+[![CI](https://github.com/Kanakjr/CastLight/actions/workflows/ci.yml/badge.svg)](https://github.com/Kanakjr/CastLight/actions/workflows/ci.yml)
 ![Platform: macOS 15+](https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey.svg)
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
 ![MetalFX & VideoToolbox](https://img.shields.io/badge/GPU-MetalFX%20%2B%20VideoToolbox-2ee68d.svg)
@@ -15,7 +18,25 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 
 <br>
 
-![CastLight Lobby showing UGREEN 15389 at 1920x1080 60fps, one-click presets, and the Game Motion Simulator](.github/images/lobby.png)
+<img src=".github/images/viewer.webp" width="900" alt="The CastLight viewer playing a raw Xbox Series S recording of GTA 6 on Delphino Cir, with the control bar and the stats pill showing">
+
+<sub>The viewer playing a raw Xbox Series S recording of GTA 6. The window is 1280×720, so the stats read 720p; full screen on a 1440p monitor it outputs 1440p. The controls fade after 2 seconds.</sub>
+
+</div>
+
+---
+
+## The app
+
+Plug in the capture card, press **Play**, and pick how it should feel. Everything else stays out of the way.
+
+<div align="center">
+
+| Home | In-game panel (`⌘O`) |
+|:---:|:---:|
+| <img src=".github/images/home.png" width="420" alt="Home window: the UGREEN 15389 capture card at 1080p 60 fps with sound, a Play button, and the Fastest, Balanced and Smoothest modes"> | <img src=".github/images/viewer-panel.webp" width="480" alt="The viewer with the Picture, Motion and Sound panel open over GTA 6 gameplay"> |
+| **Settings → Picture** (`⌘,`) | **Settings → Motion** |
+| <img src=".github/images/settings-picture.png" width="420" alt="Settings window, Picture tab: upscaler, sharpness, look, fit, and fine-tuning options"> | <img src=".github/images/settings-motion.png" width="420" alt="Settings window, Motion tab: mode, frame generation engine and target, frame pacing and refresh matching"> |
 
 </div>
 
@@ -25,7 +46,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 
 Budget consoles like the **Xbox Series S** look remarkably good in Quality Mode, but they often lock heavy games to **1080p at 30 fps** — leaving foliage, hair, clothing textures, and distant geometry soft when stretched onto a 1440p or 4K desktop monitor. **CastLight** captures the uncompressed HDMI feed via a USB 3.0 UVC card (`UGREEN 15389`, 5 Gbps `yuvs` 4:2:2) and turns your Apple Silicon Mac into a real-time console upscaler and low-latency display:
 
-- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Switch live via one-click sidebar presets between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 EASU (12-tap) + CAS sharpening**, or **VideoToolbox ML** (`≤720p`) — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
+- **1080p → 1440p / 4K in `~2.1–2.7 ms` GPU time**: Switch live from the in-game panel (`⌘O`) between **NVIDIA NIS v1.0.3 (Directional Scaling + USM)**, **MetalFX Spatial** (`MTLFXSpatialScaler`), **AMD FSR 1.0 EASU (12-tap) + CAS sharpening**, or **VideoToolbox ML** (`≤720p`) — paired with **Luma-Guided Chroma Reconstruction** (`×2.01+` measured sharpness gain without blowing out contrast or color; see [Upscaler Benchmarks & Comparisons](UPSCALER_BENCHMARK.md))
 - **30 fps Quality Mode → Smooth 60 fps**: Detect repeated console frames carried inside a `60 Hz` HDMI signal and synthesize midpoint frames cleanly with **Apple ML (`VTLowLatencyFrameInterpolation`)** or **GPU Pyramidal Optical Flow**
 - **Direct low-latency scanout**: `framebufferOnly = true`, `maximumDrawableCount` 2 or 3 (one present waiting on live capture; two with frame gen or clip playback), draw-on-arrival Metal rendering, `.latencyCritical` App Nap opt-out, and a post-start CMIO `60 fps` lock — zero Electron, zero OBS overhead
 - **Measure every tweak**: Interactive split-screen slider (`⌘\`), quantitative session logs (`metrics.jsonl`), and matched Before/After PNG pairs (`⌘⇧S`)
@@ -112,7 +133,7 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 ### Picture & Upscaling
 - **Zero-copy UVC capture** supporting `4:2:2` uncompressed (`yuvs` / `2vuy`), `4:2:0` (`420v` / `420f` / 10-bit `x420`), and `BGRA`.
 - **macOS 60 fps hardware rate lock**: re-applies `activeFormat` and `activeVideoMinFrameDuration` inside `commitConfiguration()`, immediately after `session.startRunning()`, and `0.25s` later so macOS CMIO does not revert UVC cards back to 20/30 fps defaults.
-- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **One-Click Live Upscaler Presets** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus **VideoToolbox ML** for `≤720p`), **CAS-style sharpening (0–10)**, and **Debanding**.
+- **10-bit `rgb10a2Unorm` intermediate** between YUV conversion, **Luma-Guided Chroma Reconstruction** (crisp red/colored HUD text), **live-switchable upscalers** (**NVIDIA NIS v1.0.3**, **MetalFX Spatial**, **AMD FSR 1.0 EASU**, plus **VideoToolbox ML** for `≤720p`), **CAS-style sharpening (0–10)**, and **Debanding**.
 - **Built-in 3D `.cube` LUTs** (*Vice Warmth*, *Filmic S-Curve*, *Vivid Pop*, *Deep Blacks*) plus custom `.cube` file loading, rotation (`0°`/`90°`/`180°`/`270°`), overscan crop, ambient letterbox glow, and optional HDR/EDR expansion.
 
 ### Low Latency & 2× Frame Generation
@@ -127,13 +148,12 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 
 ### Controls, Simulation & Diagnostics
 
-<div align="center">
-
-![Live Picture & Audio Settings Drawer](.github/images/settings-drawer.jpg)
-
-</div>
-
-- **No-Hardware Testing**: Built-in **Game Motion Simulator** (`1080p60 30-in-60`, `1440p30`, `1080p60`, `720p30`) and **Video File Loop (`.mp4` / `.mov`)** feeding the identical GPU pipeline.
+- **Home window**: the connected capture card, one **Play** button (Return), and three modes:
+  - **Fastest**: frame generation off, about 20–30 ms from capture to screen.
+  - **Balanced** (default): 30 fps games get an extra frame between each pair, so they play at 60; menus and 60 fps games pass straight through.
+  - **Smoothest**: Balanced plus even frame pacing, for up to a frame more delay.
+- **Viewer**: the control bar (mode, mute, screenshot, record, compare, settings, full screen) fades after 2 seconds without mouse movement; while hidden it's removed from the window, so in full screen only the video is drawn. ⌘O opens the everyday picture, motion and sound settings; everything else is in **Settings (⌘,)**.
+- **No-Hardware Testing**: **File → Test Pattern** (`1080p60 30-in-60`, `1440p30`, `1080p60`, `720p30`) and **File → Open Recording…** (`.mp4` / `.mov`) feed the identical GPU pipeline.
 - **Diagnostics Recorder (`~/Library/Application Support/CastLight/sessions/`)**: Keeps the latest 10 sessions, writing `metrics.jsonl` every 2s (FPS, GPU ms, capture-to-display latency avg/p95, dropped frames), `summary.json`, and automatic/manual Before vs. After PNG pairs with sharpness, contrast, and saturation analysis.
 - **Screenshots (`⌘S`) & Recordings (`⌘R`)**: Off-screen PNG screenshots to `~/Pictures/CastLight/` and hardware HEVC / H.264 / Apple ProRes 422 recordings to `~/Movies/CastLight/`.
 
@@ -143,16 +163,22 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
 
 | Shortcut | Action |
 |---|---|
+| `Return` | Play (home window) |
+| `⌘1` / `⌘2` / `⌘3` | Fastest / Balanced / Smoothest |
 | `⌘\` | Toggle Before / After Split-Screen |
 | `⌘G` | Toggle 2× Frame Generation (`Off` ↔ `Auto`) |
 | `⌘S` | Save processed PNG screenshot |
 | `⌘⇧S` | Capture matched Before/After PNG pair + metrics |
 | `⌘R` | Start / Stop recording (`HEVC` / `H.264` / `ProRes 422`) |
 | `⌘M` | Mute / Unmute USB capture audio |
-| `⌘I` | Toggle live Stats HUD |
-| `⌘O` | Open Live Picture & Audio drawer |
+| `⌘I` | Show or hide stats (Settings → Advanced → Detailed stats for the full overlay) |
+| `⌘O` | Open the picture, motion and sound panel |
+| `⌘,` | Settings |
+| `⇧⌘O` | Play a recording |
 | `⌃⌘F` | Toggle Full Screen |
-| `Esc` | Stop session and close viewer |
+| `Esc` | Close the panel, or stop and close the viewer |
+
+All of these are in the **Playback** and **File** menus too, so they work while the on-screen controls are hidden.
 
 ---
 
@@ -200,7 +226,9 @@ xcodebuild -project CastLight.xcodeproj -scheme CastLight -configuration Debug -
 xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build
 ```
 
-`68` tests across `19` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
+`71` tests across `20` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
+
+The app icon is drawn in code (`scripts/icon/draw-icon.swift`); `./scripts/make-app-icon.sh` renders it into every size the asset catalog needs.
 
 ### Replay lab
 

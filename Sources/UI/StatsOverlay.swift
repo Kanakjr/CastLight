@@ -29,3 +29,29 @@ struct StatsOverlay: View {
         .allowsHitTesting(false)
     }
 }
+
+/// The everyday stats line: frame rate on screen, picture height and delay. ⌘I shows or hides it; Settings → Advanced →
+/// Detailed stats swaps in the full overlay.
+struct StatsPill: View {
+    let telemetry: ViewerTelemetry
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(String(format: "%.0f fps", telemetry.outputFPS))
+            if telemetry.outputHeight > 0 {
+                Text("·").foregroundStyle(CastTheme.secondaryText)
+                Text("\(telemetry.outputHeight)p")
+            }
+            if telemetry.latencyMs > 0 {
+                Text("·").foregroundStyle(CastTheme.secondaryText)
+                Text(String(format: "%.0f ms", telemetry.latencyMs))
+            }
+        }
+        .font(.system(size: 12, weight: .medium).monospacedDigit())
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.6), in: Capsule())
+        .allowsHitTesting(false)
+    }
+}

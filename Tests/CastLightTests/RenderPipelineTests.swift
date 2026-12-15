@@ -136,10 +136,5 @@ struct RenderPipelineTests {
         #expect(nisRes.metrics.sharpness > offRes.metrics.sharpness * 1.15)
         #expect(abs(nisRes.metrics.lumaMean - offRes.metrics.lumaMean) < 0.02)
 
-        // Check quick preset mapping updates both upscaler and sharpness consistently
-        #expect(UpscaleQuickPreset.nisBalanced.upscaler == .nvidiaNIS)
-        #expect(UpscaleQuickPreset.nisBalanced.sharpness == 5)
-        #expect(UpscaleQuickPreset.fsr1Sharp.upscaler == .fsr1)
-        #expect(UpscaleQuickPreset.fsr1Sharp.sharpness == 9)
     }
 }

@@ -2,362 +2,254 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AppKit
 
+/// The home window: which capture card is connected, one Play button, and how the game should feel.
+/// Capture formats, picture tuning and the test sources live in Settings (⌘,) and the File menu.
 struct LobbyView: View {
     @EnvironmentObject var deviceManager: CaptureDeviceManager
     @EnvironmentObject var settings: AppSettings
     @Environment(\.openWindow) private var openWindow
 
-    var selectedDevice: CaptureVideoDeviceInfo? {
-        deviceManager.device(for: settings.selectedVideoDeviceID)
+    /// Capture cards and other external video devices; built-in and Continuity cameras aren't offered on the home screen.
+    private var captureCards: [CaptureVideoDeviceInfo] { deviceManager.videoDevices.filter(\.isExternal) }
+
+    private var selectedCard: CaptureVideoDeviceInfo? {
+        captureCards.first { $0.id == settings.selectedVideoDeviceID } ?? captureCards.first
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                captureCardSection
-                presetsSection
-                testingSourcesSection
-            }
-            .padding(28)
-            .frame(maxWidth: 960)
-            .frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 22) {
+            header
+            deviceCard
+            modePicker
+            footer
         }
+        .padding(.horizontal, 28)
+        .padding(.top, 34)
+        .padding(.bottom, 24)
+        .frame(width: 620)
         .background(CastTheme.windowBg)
     }
 
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(LinearGradient(colors: [CastTheme.accent, Color(red: 0.08, green: 0.45, blue: 0.85)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 52, height: 52)
-                Image(systemName: "tv.and.mediabox")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 14) {
+            AppIconImage(size: 52)
+            VStack(alignment: .leading, spacing: 2) {
                 Text("CastLight")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                Text("Low-latency HDMI capture · MetalFX upscaling · ML & Optical-Flow frame generation")
-                    .font(.subheadline)
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                Text("Play your console on this Mac")
                     .foregroundStyle(CastTheme.secondaryText)
             }
             Spacer()
-            Button {
-                NSWorkspace.shared.open(DiagnosticsRecorder.sessionsRootURL)
-            } label: {
-                Label("Logs & Captures", systemImage: "folder")
+            SettingsLink {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 16))
             }
-            .buttonStyle(.bordered)
-
-            Button {
-                deviceManager.refresh()
-            } label: {
-                Label("Refresh Devices", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
+            .buttonStyle(.borderless)
+            .help("Settings (⌘,)")
+            .accessibilityLabel("Settings")
         }
     }
 
-    // MARK: Capture Card
+    // MARK: Capture card
 
-    private var captureCardSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("HDMI Capture Card", systemImage: "cable.connector.horizontal")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Spacer()
-                if let dev = selectedDevice {
+    @ViewBuilder
+    private var deviceCard: some View {
+        if let card = selectedCard {
+            HStack(spacing: 16) {
+                Image(systemName: "gamecontroller.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(CastTheme.accent)
+                    .frame(width: 52, height: 52)
+                    .background(CastTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 4) {
+                    deviceName(card)
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(dev.isExternal ? CastTheme.accent : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(dev.isExternal ? "Connected: \(dev.name)" : "Camera: \(dev.name)")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(dev.isExternal ? CastTheme.accent : Color.orange)
+                        Circle().fill(CastTheme.accent).frame(width: 7, height: 7)
+                        Text(formatSummary)
+                            .font(.callout)
+                            .foregroundStyle(CastTheme.accent)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.06), in: Capsule())
-                } else {
-                    Text("No USB capture card detected")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
                 }
+                Spacer()
+                Button {
+                    openWindow(id: "viewer", value: ViewerLaunchTarget(kind: .uvcCard, title: card.name, deviceID: card.id))
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                }
+                .buttonStyle(CastPrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
+                .help("Play (Return)")
             }
-
-            if deviceManager.videoDevices.isEmpty {
-                Text("Plug in your USB 3.0 HDMI capture card (e.g., UGREEN 15389) or use the Simulator / Video File test modes below.")
-                    .font(.callout)
+            .padding(18)
+            .castCard()
+        } else {
+            HStack(spacing: 16) {
+                Image(systemName: "cable.connector.horizontal")
+                    .font(.system(size: 24))
                     .foregroundStyle(CastTheme.secondaryText)
-            } else {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
-                    GridRow {
-                        Text("Video Device").foregroundStyle(CastTheme.secondaryText).frame(width: 120, alignment: .leading)
-                        Picker("", selection: $settings.selectedVideoDeviceID) {
-                            ForEach(deviceManager.videoDevices) { dev in
-                                Text(dev.isExternal ? "\(dev.name) (HDMI/UVC)" : dev.name).tag(dev.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .onChange(of: settings.selectedVideoDeviceID) { _, newID in
-                            if let dev = deviceManager.device(for: newID),
-                               let audio = deviceManager.matchAudioDevice(for: dev) {
-                                settings.selectedAudioDeviceID = audio.id
-                            }
-                        }
-                    }
-
-                    if let dev = selectedDevice, !dev.formats.isEmpty {
-                        GridRow {
-                            Text("Resolution & FPS").foregroundStyle(CastTheme.secondaryText)
-                            HStack(spacing: 10) {
-                                Picker("", selection: resolutionBinding(for: dev)) {
-                                    ForEach(dev.formats) { mode in
-                                        Text(mode.summaryLabel).tag(mode.id)
-                                    }
-                                }
-                                .labelsHidden()
-
-                                Picker("FPS", selection: $settings.preferredFPS) {
-                                    ForEach(availableFPS(for: dev), id: \.self) { fps in
-                                        Text("\(Int(fps)) fps").tag(fps)
-                                    }
-                                }
-                                .frame(width: 110)
-                            }
-                        }
-                    }
-
-                    GridRow {
-                        Text("Pixel Format").foregroundStyle(CastTheme.secondaryText)
-                        Picker("", selection: $settings.pixelFormatPreference) {
-                            ForEach(PixelFormatPreference.allCases) { pref in
-                                Text(pref.label).tag(pref)
-                            }
-                        }
-                        .labelsHidden()
-                    }
-
-                    GridRow {
-                        Text("USB Audio Input").foregroundStyle(CastTheme.secondaryText)
-                        HStack(spacing: 10) {
-                            Toggle("", isOn: $settings.audioEnabled).labelsHidden().toggleStyle(.switch)
-                            Picker("", selection: $settings.selectedAudioDeviceID) {
-                                Text("None").tag("")
-                                ForEach(deviceManager.audioDevices) { adev in
-                                    Text(adev.name).tag(adev.id)
-                                }
-                            }
-                            .labelsHidden()
-                            .disabled(!settings.audioEnabled)
-                        }
-                    }
-                }
-
-                if settings.preferredFPS < 59 || settings.frameGenMode != .off || !settings.drawOnArrival {
-                    HStack(spacing: 10) {
-                        Image(systemName: "gauge.with.dots.needle.67percent")
-                            .foregroundStyle(.orange)
-                        Text(latencyHintText)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.9))
-                        Spacer()
-                        Button("Switch to Low-Lag 60fps") {
-                            if let dev = selectedDevice,
-                               let f60 = dev.formats.first(where: { $0.width == 1920 && $0.height == 1080 && $0.maxFPS >= 59 }) {
-                                settings.preferredWidth = f60.width
-                                settings.preferredHeight = f60.height
-                                settings.preferredFPS = f60.maxFPS
-                            } else {
-                                settings.preferredWidth = 1920
-                                settings.preferredHeight = 1080
-                                settings.preferredFPS = 60
-                            }
-                            settings.frameGenMode = .off
-                            settings.drawOnArrival = true
-                            settings.framePacing = false
-                            settings.audioDelayMs = 0
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .padding(10)
-                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.35)))
-                }
-
-                HStack(spacing: 12) {
-                    Button {
-                        guard let dev = selectedDevice else { return }
-                        openWindow(id: "viewer", value: ViewerLaunchTarget(kind: .uvcCard, title: dev.name, deviceID: dev.id))
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "play.fill")
-                            Text("Launch HDMI Viewer")
-                                .fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(CastTheme.accent)
-                    .disabled(selectedDevice == nil)
-                }
-                .padding(.top, 4)
-            }
-        }
-        .padding(18)
-        .background(CastTheme.cardBg, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.08)))
-    }
-
-    // MARK: Presets
-
-    private var presetsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("One-Click Enhancement Presets")
-                .font(.headline)
-                .foregroundStyle(.white)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(ExperiencePreset.allCases) { preset in
-                    Button {
-                        settings.applyPreset(preset)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Text(preset.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                Spacer()
-                                Image(systemName: "sparkles")
-                                    .foregroundStyle(CastTheme.accent)
-                            }
-                            Text(preset.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(CastTheme.secondaryText)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(CastTheme.surfaceBg, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.07)))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-    }
-
-    // MARK: Simulator & Video File Testing
-
-    private var testingSourcesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Test & Benchmark Without Console (Same GPU Pipeline)", systemImage: "cpu")
-                .font(.headline)
-                .foregroundStyle(.white)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Game Motion Simulator")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    Picker("", selection: $settings.simulatorProfile) {
-                        ForEach(SimulatorProfile.allCases) { p in
-                            Text(p.label).tag(p)
-                        }
-                    }
-                    .labelsHidden()
-                    Button {
-                        openWindow(
-                            id: "viewer",
-                            value: ViewerLaunchTarget(kind: .simulator, title: settings.simulatorProfile.label, simulatorProfile: settings.simulatorProfile)
-                        )
-                    } label: {
-                        Label("Launch Simulator", systemImage: "waveform.path.ecg")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0.24, green: 0.56, blue: 0.96))
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(CastTheme.cardBg, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Gameplay Clip Loop (.mp4 / .mov)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                    Text(settings.lastVideoFilePath.isEmpty ? "No clip selected yet" : URL(fileURLWithPath: settings.lastVideoFilePath).lastPathComponent)
-                        .font(.caption)
+                    .frame(width: 52, height: 52)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Connect your capture card")
+                        .font(.headline)
+                    Text("Plug the HDMI capture card into a USB 3 port and turn on your console. It shows up here on its own.")
+                        .font(.callout)
                         .foregroundStyle(CastTheme.secondaryText)
-                        .lineLimit(1)
-                    HStack {
-                        Button("Choose Video…") {
-                            let panel = NSOpenPanel()
-                            panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie, .movie]
-                            panel.canChooseDirectories = false
-                            if panel.runModal() == .OK, let url = panel.url {
-                                settings.lastVideoFilePath = url.path
-                            }
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            guard !settings.lastVideoFilePath.isEmpty else { return }
-                            let url = URL(fileURLWithPath: settings.lastVideoFilePath)
-                            openWindow(id: "viewer", value: ViewerLaunchTarget(kind: .videoFile, title: url.lastPathComponent, videoFilePath: url.path))
-                        } label: {
-                            Label("Play Clip", systemImage: "film")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(settings.lastVideoFilePath.isEmpty)
-                    }
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(CastTheme.cardBg, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.08)))
+                Spacer()
+                Button("Check again") { deviceManager.refresh() }
             }
+            .padding(18)
+            .castCard()
         }
     }
 
-    private var latencyHintText: String {
-        var reasons: [String] = []
-        if settings.preferredFPS < 59 { reasons.append("\(Int(settings.preferredFPS)) fps capture adds \(Int((1000.0 / max(1, settings.preferredFPS)).rounded())) ms") }
-        if settings.frameGenMode != .off { reasons.append("Frame Gen adds ~25–35 ms") }
-        if !settings.drawOnArrival { reasons.append("Vsync pacing adds up to 16 ms") }
-        return reasons.joined(separator: " · ") + " — for responsive driving, use 1080p60 + Frame Gen Off."
+    @ViewBuilder
+    private func deviceName(_ card: CaptureVideoDeviceInfo) -> some View {
+        if captureCards.count > 1 {
+            Menu {
+                ForEach(captureCards) { dev in
+                    Button(dev.name) { select(dev) }
+                }
+            } label: {
+                Text(card.name).font(.headline)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        } else {
+            Text(card.name).font(.headline)
+        }
     }
 
-    // MARK: Format Helpers
+    private func select(_ dev: CaptureVideoDeviceInfo) {
+        settings.selectedVideoDeviceID = dev.id
+        if let audio = deviceManager.matchAudioDevice(for: dev) { settings.selectedAudioDeviceID = audio.id }
+    }
 
-    private func resolutionBinding(for dev: CaptureVideoDeviceInfo) -> Binding<String> {
-        let currentID = "\(settings.preferredWidth)x\(settings.preferredHeight)"
-        let validID = dev.formats.contains(where: { $0.id == currentID }) ? currentID : (dev.formats.first?.id ?? "1920x1080")
-        return Binding(
-            get: { validID },
-            set: { newID in
-                if let mode = dev.formats.first(where: { $0.id == newID }) {
-                    settings.preferredWidth = mode.width
-                    settings.preferredHeight = mode.height
-                    if !mode.availableFPS.contains(settings.preferredFPS) {
-                        settings.preferredFPS = mode.maxFPS
-                    }
+    /// "1080p · 60 fps · sound on": what Play will ask the card for (changed in Settings → Capture).
+    private var formatSummary: String {
+        let fps = settings.preferredFPS.truncatingRemainder(dividingBy: 1) == 0
+            ? "\(Int(settings.preferredFPS))" : String(format: "%.2f", settings.preferredFPS)
+        return "\(settings.preferredHeight)p · \(fps) fps · " + (settings.audioEnabled ? "sound on" : "sound off")
+    }
+
+    // MARK: Modes
+
+    private var modePicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("How should it feel?")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(CastTheme.secondaryText)
+            HStack(spacing: 10) {
+                ForEach(PlayMode.allCases) { mode in
+                    modeCard(mode)
                 }
             }
-        )
+            Group {
+                if let mode = settings.playMode {
+                    Text(mode.detail)
+                } else {
+                    Text("You've changed the motion settings by hand. Pick a mode to go back to it.")
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(CastTheme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 36, alignment: .topLeading)
+        }
     }
 
-    private func availableFPS(for dev: CaptureVideoDeviceInfo) -> [Double] {
-        let currentID = "\(settings.preferredWidth)x\(settings.preferredHeight)"
-        return dev.formats.first(where: { $0.id == currentID })?.availableFPS ?? [60, 30]
+    private func modeCard(_ mode: PlayMode) -> some View {
+        let selected = settings.playMode == mode
+        return Button {
+            settings.apply(mode)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(systemName: mode.symbol)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(selected ? CastTheme.accent : CastTheme.secondaryText)
+                    .frame(height: 20, alignment: .leading)
+                Text(mode.title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(mode.tagline)
+                    .font(.caption)
+                    .foregroundStyle(CastTheme.secondaryText)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+            .padding(12)
+            .background(selected ? CastTheme.accent.opacity(0.13) : CastTheme.cardBg, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(selected ? CastTheme.accent : CastTheme.cardStroke, lineWidth: selected ? 1.5 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(mode.title): \(mode.tagline)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack {
+            if let last = PlaybackActions.lastRecording(settings) {
+                Menu {
+                    Button("Play \(last.lastPathComponent)") { PlaybackActions.playFile(last, openWindow: openWindow) }
+                } label: {
+                    Label("Play a recording…", systemImage: "film")
+                } primaryAction: {
+                    PlaybackActions.openRecording(settings: settings, openWindow: openWindow)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            } else {
+                Button {
+                    PlaybackActions.openRecording(settings: settings, openWindow: openWindow)
+                } label: {
+                    Label("Play a recording…", systemImage: "film")
+                }
+                .buttonStyle(.borderless)
+            }
+            Spacer()
+            Text("Return to play · ⌘, for settings")
+                .font(.caption)
+                .foregroundStyle(CastTheme.secondaryText)
+        }
+    }
+}
+
+/// Actions shared by the home window and the menu bar.
+@MainActor
+enum PlaybackActions {
+    static func openRecording(settings: AppSettings, openWindow: OpenWindowAction) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.mpeg4Movie, .quickTimeMovie, .movie]
+        panel.canChooseDirectories = false
+        panel.message = "Choose a gameplay recording to play through CastLight"
+        if !settings.lastVideoFilePath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: settings.lastVideoFilePath).deletingLastPathComponent()
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        settings.lastVideoFilePath = url.path
+        playFile(url, openWindow: openWindow)
+    }
+
+    /// The recording played last, if it's still there.
+    static func lastRecording(_ settings: AppSettings) -> URL? {
+        guard !settings.lastVideoFilePath.isEmpty, FileManager.default.fileExists(atPath: settings.lastVideoFilePath) else { return nil }
+        return URL(fileURLWithPath: settings.lastVideoFilePath)
+    }
+
+    static func playFile(_ url: URL, openWindow: OpenWindowAction) {
+        openWindow(id: "viewer", value: ViewerLaunchTarget(kind: .videoFile, title: url.lastPathComponent, videoFilePath: url.path))
+    }
+
+    static func playTestPattern(_ profile: SimulatorProfile, settings: AppSettings, openWindow: OpenWindowAction) {
+        settings.simulatorProfile = profile
+        openWindow(id: "viewer", value: ViewerLaunchTarget(kind: .simulator, title: profile.label, simulatorProfile: profile))
     }
 }

@@ -61,14 +61,16 @@ Still open:
 | # | Improvement | Why it matters | Size |
 |---|---|---|---|
 | 10 | **Replay lab** — run the reference through any upscaler or frame-gen setting offline, frame-exact, and export metrics plus side-by-side images | Every later change gets an objective before/after on the same frames instead of "looks better live" | M |
-| 11 | **Fullscreen direct-to-display** — opaque layer, hidden cursor, and the toolbar and stats auto-hide | macOS can skip the compositor, which saves about a frame of latency, and gives a clean picture | S–M |
+| 11 | **Fullscreen direct-to-display** (partly done in 18: the controls auto-hide and leave the view; the opaque layer and direct-to-display aren't checked) — opaque layer, hidden cursor, and the toolbar and stats auto-hide | macOS can skip the compositor, which saves about a frame of latency, and gives a clean picture | S–M |
 | 12 | **Ground-truth upscaler test** — capture the same scenes at native 1440p30 and at 1080p, then score each upscaler against real 1440p | Settles "which upscaler is best" with numbers, not opinion; the card supports 2K@30 | M |
 | 13 | **Next-gen frame generation** (tested: keep Apple ML; see status) — try `VTFrameRateConversion` / `VTOpticalFlow` and macOS 26 `MTLFXFrameInterpolator` against the current engines on the reference | Potentially cleaner motion at lower latency; the replay lab makes the comparison fair | M–L |
 | 14 | **Real latency measurement** — glass-to-glass with iPhone 240 fps slow-mo (controller press → screen change), 10 presses per mode | Today's figures measure only inside the app; this gives the real number for the README | S |
 | 15 | **Game-trained super-resolution model** — train a small Core ML upscaler on paired 1080p/1440p frames from item 12 | A model trained on this console's output could beat generic upscalers | L |
 | 16 | **CI and releases** (built; see status) — GitHub Actions build plus tests on every push; a signed, notarized DMG | Nobody else can install it today without Xcode | M |
 | 17 | **iPad version** — iPadOS 17+ supports USB capture cards | Plug the card into an iPad and play anywhere | L |
-| 18 | **UI redesign and app icon** (proposed; takes in 11) — a real icon; a home window with one Play button and three plain modes (Fastest, Balanced, Smoothest); advanced options in a ⌘, Settings window; test tools (simulator, clip loop) moved to a menu; viewer controls grouped, labelled and auto-hiding, and removed from the view in full screen | Today there's no icon, the home screen is a form of capture-format jargon, an orange warning argues against the default setting, and 10 unlabelled icons sit over the game | M–L |
+| 18 | **UI redesign and app icon** (done; see status) — a real icon; a home window with one Play button and three plain modes (Fastest, Balanced, Smoothest); advanced options in a ⌘, Settings window; test tools (simulator, clip loop) moved to a menu; viewer controls grouped, labelled and auto-hiding, and removed from the view in full screen | Today there's no icon, the home screen is a form of capture-format jargon, an orange warning argues against the default setting, and 10 unlabelled icons sit over the game | M–L |
+
+| 19 | **Keep the display awake while playing** (proposed, not done) — the viewer holds "Live HDMI Capture" against system sleep but nothing against display sleep (`pmset -g assertions`, 2026-12-15), and this Mac turns the display off after 30 idle minutes | A game played only on the console's controller gives the Mac no input, so the screen could go dark mid-game | S |
 
 Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 
@@ -128,3 +130,20 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
   - `--local` checked: the DMG verifies and mounts; the app inside has a valid signature, is arm64 only, carries the version and build number (commit count), and keeps the camera and microphone entitlements. Gatekeeper rejects it, as expected without a Developer ID.
   - The Developer ID + notarization path is untested: it needs an Apple Developer Program membership. **Parked:** no Apple developer account for now (your choice, 2026-12-15), so local installs use the self-signed certificate and release DMGs stay un-notarized.
   - `.github/workflows/release.yml`: pushing a `v*` tag builds the DMG and attaches it to a **draft** release. It is signed and notarized when the Developer ID secrets exist, otherwise it's the `--local` build. Untested until a tag is pushed.
+
+**18. UI redesign and app icon: done.** You approved the mockup and icon A ("light beam") on 2026-12-15.
+
+- **Icon:** drawn in code (`scripts/icon/draw-icon.swift`); `scripts/make-app-icon.sh` writes all 10 sizes into the asset catalog. Checked: the built app has `CFBundleIconName`, and macOS masks it into its rounded square with no legacy-icon frame.
+- **Home window:** the capture card with one Play button (Return), three modes (Fastest, Balanced, Smoothest) with the delay each costs, and "Play a recording…" (with the last recording one click away).
+- **Settings window (⌘,):** Capture, Picture, Motion, Sound, Recording and Advanced, in plain words. The app's teal accent replaces system blue (`AccentColor`).
+- **Viewer:** a control bar (mode, mute, screenshot, record, compare, panel, full screen) that fades after 2 s without mouse movement and is then removed from the view. The window buttons fade with it. The ⌘O panel has Picture, Motion and Sound pages, each sized to its rows. A stats pill (⌘I) shows fps, output height and latency; the detailed overlay is an Advanced setting. Esc closes the panel first, then the viewer.
+- **Menus:** the test patterns and clip loop moved to File; Playback has every shortcut, so they work while the controls are hidden.
+- **Tests:** 71 in 20 suites pass (new: `PlayModeTests`).
+- **Frame timing, before and after** (the same 63 s of the reference clip, Release build, 1280×720 window, Balanced, sound muted):
+
+  | | Shown per second (median / p10 / min) | Real frame, queued → on screen (median / p90) | Dropped |
+  |---|---|---|---|
+  | Before | 60 / 57 / 55 | 20.8 / 26.8 ms | 1 |
+  | After | 60 / 57 / 55 | 21.1 / 26.6 ms | 0 |
+
+  In two runs while screenshots were being taken, frames stopped being shown for 3 s and for 101 s, though they were still drawn. There was no display sleep at those times. The likely cause is the window being fully covered by another app, since macOS doesn't show frames for a window no one can see. A later 139 s run, past the same scene and the clip's loop, showed every frame but one.

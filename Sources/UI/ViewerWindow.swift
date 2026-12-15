@@ -44,17 +44,121 @@ struct ViewerContainer: View {
     }
 }
 
+/// Viewer chrome state: whether the controls are showing, the settings panel, and the window.
+/// The controls hide after the pointer has been still for `idleSeconds`; while hidden they're removed from the view
+/// tree, not just faded, so in full screen nothing but the video is drawn over the window.
+@MainActor
+final class ViewerUIState: ObservableObject {
+    static let idleSeconds = 2.0
+    @Published private(set) var controlsVisible = true {
+        didSet { setTitlebarVisible(controlsVisible) }
+    }
+    @Published var panelOpen = false
+    @Published var isFullScreen = false
+    weak var window: NSWindow?
+    var pointerOverControls = false {
+        didSet { if pointerOverControls { noteActivity() } }
+    }
+    private var menuOpen = false
+    private var lastActivity = CACurrentMediaTime()
+    private var checkScheduled = false
+    nonisolated(unsafe) private var menuObservers: [NSObjectProtocol] = []
+
+    init() {
+        let nc = NotificationCenter.default
+        // AppKit can show the title bar again when the window becomes key; keep it in step with the controls.
+        menuObservers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
+            let key = (n.object as AnyObject?).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, let window = self.window, key == ObjectIdentifier(window) else { return }
+                self.setTitlebarVisible(self.controlsVisible)
+            }
+        })
+        menuObservers.append(nc.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.menuOpen = true }
+        })
+        menuObservers.append(nc.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.menuOpen = false
+                self?.noteActivity()
+            }
+        })
+        scheduleCheck(after: Self.idleSeconds)
+    }
+
+    deinit {
+        menuObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// The pointer moved or a control was used: show the controls and restart the idle timer.
+    func noteActivity() {
+        lastActivity = CACurrentMediaTime()
+        if !controlsVisible {
+            withAnimation(.easeOut(duration: 0.15)) { controlsVisible = true }
+        }
+        scheduleCheck(after: Self.idleSeconds)
+    }
+
+    func togglePanel() {
+        withAnimation(.easeOut(duration: 0.18)) { panelOpen.toggle() }
+        noteActivity()
+    }
+
+    private func scheduleCheck(after delay: Double) {
+        guard !checkScheduled else { return }
+        checkScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.checkScheduled = false
+            let idle = CACurrentMediaTime() - self.lastActivity
+            if idle < Self.idleSeconds {
+                self.scheduleCheck(after: Self.idleSeconds - idle)
+            } else if self.pointerOverControls || self.panelOpen || self.menuOpen {
+                self.scheduleCheck(after: Self.idleSeconds)
+            } else if self.controlsVisible {
+                withAnimation(.easeIn(duration: 0.35)) { self.controlsVisible = false }
+            }
+        }
+    }
+
+    /// The window's close/minimize/zoom buttons come and go with the controls.
+    private func setTitlebarVisible(_ visible: Bool) {
+        guard let window else { return }
+        let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = visible ? 0.15 : 0.35
+            buttons.forEach { $0.animator().alphaValue = visible ? 1 : 0 }
+        }
+    }
+}
+
+/// What the menu bar's Playback commands act on: the viewer in the key window.
+struct ViewerFocus {
+    let session: ViewerSession
+    let ui: ViewerUIState
+}
+
+extension FocusedValues {
+    @Entry var viewer: ViewerFocus?
+}
+
 struct ViewerView: View {
     @ObservedObject var session: ViewerSession
     @EnvironmentObject var settings: AppSettings
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var ui = ViewerUIState()
+    @State private var keyMonitor: Any?
 
-    @State private var showStats = AppSettings.shared.showStats
-    @State private var drawerOpen = false
-    @State private var isFullScreen = false
+    private var isRunning: Bool {
+        if case .running = session.state { return true }
+        return false
+    }
 
     var body: some View {
         audioChangeModifiers(frameAndLutChangeModifiers(pictureChangeModifiers(windowModifiers(contentStack))))
+            .focusedSceneValue(\.viewer, ViewerFocus(session: session, ui: ui))
+            .onAppear { installKeyMonitor() }
+            .onDisappear { removeKeyMonitor() }
     }
 
     private var contentStack: some View {
@@ -62,7 +166,7 @@ struct ViewerView: View {
             Color.black.ignoresSafeArea()
 
             if let renderer = session.renderer {
-                MetalDisplayView(renderer: renderer)
+                MetalDisplayView(renderer: renderer, onActivity: { [weak ui] in ui?.noteActivity() })
                     .ignoresSafeArea()
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
                         session.updateTargetDisplaySize(newSize)
@@ -75,16 +179,16 @@ struct ViewerView: View {
 
             statusCardOverlay
 
-            floatingToolbar
-                .padding(12)
-                .padding(.leading, isFullScreen ? 0 : 70)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            if showStats {
-                StatsOverlay(telemetry: session.telemetry)
-                    .padding(12)
-                    .padding(.top, 50)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if settings.showStats {
+                Group {
+                    if settings.detailedStats {
+                        StatsOverlay(telemetry: session.telemetry)
+                    } else {
+                        StatsPill(telemetry: session.telemetry)
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
 
             if let toast = session.toastMessage {
@@ -94,13 +198,20 @@ struct ViewerView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .castGlassCapsule()
-                    .padding(.bottom, 22)
+                    .padding(.bottom, 76)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .transition(.opacity)
             }
 
-            if drawerOpen {
-                SettingsDrawer(session: session, isOpen: $drawerOpen, showStats: $showStats)
+            if ui.controlsVisible || !isRunning {
+                controlBar
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(.opacity)
+            }
+
+            if ui.panelOpen {
+                ViewerPanel(session: session, ui: ui)
             }
         }
         .preferredColorScheme(.dark)
@@ -108,27 +219,27 @@ struct ViewerView: View {
 
     private func windowModifiers<V: View>(_ view: V) -> some View {
         view
-            .background(ViewerWindowAccessor())
+            .background(ViewerWindowAccessor { [weak ui] w in ui?.window = w })
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { n in
-                if (n.object as? NSWindow) === ViewerWindowRef.current { isFullScreen = true }
+                if let w = n.object as? NSWindow, w === ui.window { ui.isFullScreen = true }
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { n in
-                guard let w = n.object as? NSWindow, w === ViewerWindowRef.current else { return }
+                guard let w = n.object as? NSWindow, w === ui.window else { return }
                 engageRefreshMatch(w)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { n in
-                if (n.object as? NSWindow) === ViewerWindowRef.current {
-                    isFullScreen = false
+                if let w = n.object as? NSWindow, w === ui.window {
+                    ui.isFullScreen = false
                     DisplayRefreshMatcher.shared.restore()
                 }
             }
             .onChange(of: settings.matchDisplayRefresh) { _, on in
                 if !on { DisplayRefreshMatcher.shared.restore() }
-                else if isFullScreen, let w = ViewerWindowRef.current { engageRefreshMatch(w) }
+                else if ui.isFullScreen, let w = ui.window { engageRefreshMatch(w) }
             }
             .onChange(of: session.contentFPS) { _, _ in
                 // The source may report its rate after the window is already fullscreen (e.g. startFullscreen).
-                if isFullScreen, DisplayRefreshMatcher.shared.switchedDisplay == nil, let w = ViewerWindowRef.current { engageRefreshMatch(w) }
+                if ui.isFullScreen, DisplayRefreshMatcher.shared.switchedDisplay == nil, let w = ui.window { engageRefreshMatch(w) }
             }
     }
 
@@ -183,21 +294,21 @@ struct ViewerView: View {
         GeometryReader { geo in
             ZStack {
                 HStack {
-                    Text("RAW INPUT")
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 8).padding(.vertical, 4)
+                    Text("Original")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
                         .background(.black.opacity(0.65), in: Capsule())
                         .padding(.leading, 16)
                     Spacer()
-                    Text("CASTLIGHT ENHANCED")
-                        .font(.caption2.bold())
+                    Text("CastLight")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(CastTheme.accent)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(.black.opacity(0.65), in: Capsule())
                         .padding(.trailing, 16)
                 }
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 18)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 18)
 
                 // Draggable handle on the divider line
                 Circle()
@@ -216,112 +327,132 @@ struct ViewerView: View {
         }
     }
 
-    // MARK: Floating Controls
+    // MARK: Controls
 
-    private var floatingToolbar: some View {
-        HStack(spacing: 14) {
-            Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-                ViewerWindowRef.current?.toggleFullScreen(nil)
-            }
-            .keyboardShortcut("f", modifiers: [.command, .control])
-
-            Button("Split Screen", systemImage: settings.splitScreenEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1") {
-                settings.splitScreenEnabled.toggle()
-            }
-            .keyboardShortcut("\\", modifiers: .command)
-            .foregroundStyle(settings.splitScreenEnabled ? CastTheme.accent : .white)
-
-            Button("Frame Generation", systemImage: settings.frameGenMode == .off ? "bolt.slash" : "bolt.fill") {
-                settings.frameGenMode = (settings.frameGenMode == .off) ? .autoSmart : .off
-            }
-            .keyboardShortcut("g", modifiers: .command)
-            .foregroundStyle(settings.frameGenMode == .off ? .white : CastTheme.accent)
-
-            Button("Screenshot", systemImage: "camera") {
-                session.takeScreenshot()
-            }
-            .keyboardShortcut("s", modifiers: .command)
-            .help("Save Processed Screenshot (⌘S)")
-
-            Button("Before/After Pair", systemImage: "camera.on.rectangle") {
-                session.captureReferenceSnapshotNow()
-            }
-            .keyboardShortcut("s", modifiers: [.command, .shift])
-            .help("Save Before/After Reference Pair & Metrics (⌘⇧S)")
-
-            Button(session.isRecording ? "Stop Recording" : "Record", systemImage: session.isRecording ? "record.circle.fill" : "record.circle") {
-                session.toggleRecording()
-            }
-            .keyboardShortcut("r", modifiers: .command)
-            .foregroundStyle(session.isRecording ? Color.red : .white)
-
-            Button("Mute Audio", systemImage: settings.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill") {
-                settings.audioMuted.toggle()
-            }
-            .keyboardShortcut("m", modifiers: .command)
-
-            Button("Stats", systemImage: "chart.bar") {
-                showStats.toggle()
-            }
-            .keyboardShortcut("i", modifiers: .command)
-
-            Button("Settings", systemImage: "slider.horizontal.3") {
-                withAnimation(.easeOut(duration: 0.18)) { drawerOpen.toggle() }
-            }
-            .keyboardShortcut("o", modifiers: .command)
-
-            Button("Close", systemImage: "xmark.circle") {
-                session.stop()
-                dismiss()
-            }
-            .keyboardShortcut(.escape, modifiers: [])
+    private var controlBar: some View {
+        HStack(spacing: 2) {
+            modeMenu
+            Divider().frame(height: 18).padding(.horizontal, 8)
+            barButton(settings.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                      help: settings.audioMuted ? "Unmute (⌘M)" : "Mute (⌘M)") { settings.audioMuted.toggle() }
+            barButton("camera", help: "Screenshot (⌘S)") { session.takeScreenshot() }
+            barButton(session.isRecording ? "stop.circle.fill" : "record.circle",
+                      help: session.isRecording ? "Stop recording (⌘R)" : "Record (⌘R)",
+                      tint: session.isRecording ? .red : nil) { session.toggleRecording() }
+            barButton(settings.splitScreenEnabled ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
+                      help: "Compare before and after (⌘\\)", active: settings.splitScreenEnabled) { settings.splitScreenEnabled.toggle() }
+            barButton("slider.horizontal.3", help: "Picture, motion and sound (⌘O)", active: ui.panelOpen) { ui.togglePanel() }
+            barButton(ui.isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                      help: ui.isFullScreen ? "Exit full screen (⌃⌘F)" : "Full screen (⌃⌘F)") { ui.window?.toggleFullScreen(nil) }
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
-        .font(.system(size: 15))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
         .castGlassCapsule()
+        .onHover { ui.pointerOverControls = $0 }
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            ForEach(PlayMode.allCases) { mode in
+                Toggle(isOn: Binding(get: { settings.playMode == mode }, set: { if $0 { settings.apply(mode) } })) {
+                    Text("\(mode.title): \(mode.tagline)")
+                }
+            }
+            Divider()
+            Button("More options…") { ui.togglePanel() }
+        } label: {
+            Label(settings.playMode?.title ?? "Custom", systemImage: (settings.playMode ?? .balanced).symbol)
+                .font(.system(size: 13, weight: .semibold))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("How it plays: Fastest, Balanced or Smoothest (⌘1, ⌘2, ⌘3)")
+    }
+
+    private func barButton(_ symbol: String, help: String, active: Bool = false, tint: Color? = nil,
+                           action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            ui.noteActivity()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 34, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(tint ?? (active ? CastTheme.accent : .white))
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    /// Esc closes the settings panel if it's open, otherwise the viewer.
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak ui, weak session] event in
+            guard event.keyCode == 53, let ui, event.window === ui.window else { return event }
+            if ui.panelOpen {
+                ui.togglePanel()
+            } else {
+                session?.stop()
+                ui.window?.close()
+            }
+            return nil
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
     }
 
     @ViewBuilder
     private var statusCardOverlay: some View {
         switch session.state {
         case .idle, .requestingPermissions:
-            statusCard(title: session.target.title, detail: "Requesting capture access…", spinner: true)
+            statusCard(title: session.target.title,
+                       detail: "Waiting for camera and microphone access. If macOS is asking, answer there.", spinner: true)
         case .starting(let msg):
             statusCard(title: session.target.title, detail: msg, spinner: true)
         case .failed(let msg):
-            statusCard(title: "Capture Unavailable", detail: msg, spinner: false)
+            statusCard(title: "Can't show the picture", detail: msg, spinner: false)
         case .running, .stopped:
             EmptyView()
         }
     }
 
     private func statusCard(title: String, detail: String, spinner: Bool) -> some View {
-        VStack(spacing: 12) {
-            if spinner { ProgressView().controlSize(.large) }
+        VStack(spacing: 14) {
+            AppIconImage(size: 56)
             Text(title).font(.title3.bold()).foregroundStyle(.white)
-            Text(detail).multilineTextAlignment(.center).foregroundStyle(CastTheme.secondaryText).frame(maxWidth: 420)
+            Text(detail)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(CastTheme.secondaryText)
+                .frame(maxWidth: 420)
+            if spinner { ProgressView().controlSize(.small) }
             Button("Close") { session.stop(); dismiss() }
-                .buttonStyle(.borderedProminent)
         }
-        .padding(24)
-        .background(Color(white: 0.12).opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
+        .padding(28)
+        .castGlassCard(cornerRadius: 18)
     }
 }
 
 struct MetalDisplayView: NSViewRepresentable {
     let renderer: MetalVideoRenderer
+    /// Called when the pointer moves or clicks over the video.
+    var onActivity: (() -> Void)?
 
     func makeNSView(context: Context) -> MTKView {
         let view = DisplayMTKView()
+        view.onActivity = onActivity
         renderer.configure(view)
         return view
     }
 
-    func updateNSView(_ nsView: MTKView, context: Context) {}
+    func updateNSView(_ nsView: MTKView, context: Context) {
+        (nsView as? DisplayMTKView)?.onActivity = onActivity
+    }
 }
 
 final class DisplayMTKView: MTKView {
@@ -336,8 +467,16 @@ final class DisplayMTKView: MTKView {
     private var lastMouseMove: CFTimeInterval = 0
     private var hideCheckScheduled = false
 
+    var onActivity: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        onActivity?()
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        onActivity?()
         lastMouseMove = CACurrentMediaTime()
         scheduleCursorHideCheck(after: Self.cursorIdleSeconds)
     }
@@ -366,13 +505,17 @@ final class DisplayMTKView: MTKView {
 }
 
 struct ViewerWindowAccessor: NSViewRepresentable {
+    var onWindow: (NSWindow) -> Void = { _ in }
+
     final class Probe: NSView {
         private var configured = false
+        var onWindow: (NSWindow) -> Void = { _ in }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let w = window, !configured else { return }
             configured = true
             ViewerWindowRef.current = w
+            onWindow(w)
             w.collectionBehavior.insert(.fullScreenPrimary)
             w.backgroundColor = .black
             w.titlebarAppearsTransparent = true
@@ -382,6 +525,10 @@ struct ViewerWindowAccessor: NSViewRepresentable {
             }
         }
     }
-    func makeNSView(context: Context) -> NSView { Probe() }
+    func makeNSView(context: Context) -> NSView {
+        let probe = Probe()
+        probe.onWindow = onWindow
+        return probe
+    }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
