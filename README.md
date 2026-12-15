@@ -13,7 +13,7 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
 ![MetalFX & VideoToolbox](https://img.shields.io/badge/GPU-MetalFX%20%2B%20VideoToolbox-2ee68d.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![YouTube Demo](https://img.shields.io/badge/YouTube-Live%20Demo-FF0000.svg?logo=youtube&logoColor=white)](https://youtu.be/qHu6ERZQTXI)
+[![YouTube Demo](https://img.shields.io/badge/YouTube-5--min%20Demo-FF0000.svg?logo=youtube&logoColor=white)](https://youtu.be/diSAizLyk08)
 [![Blog Story](https://img.shields.io/badge/blog-Read%20the%20build%20story-FFD700.svg)](https://kanakjr.in/blog/castlight-xbox-series-s-mac)
 [![Part 2](https://img.shields.io/badge/blog-Part%202%3A%20the%20frame--gen%20shootout-FFD700.svg)](https://kanakjr.in/blog/castlight-part-2-frame-generation)
 
@@ -22,6 +22,8 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 <img src=".github/images/viewer.webp" width="900" alt="The CastLight viewer playing a raw Xbox Series S recording of GTA 6 on Delphino Cir, with the control bar and the stats pill showing">
 
 <sub>The viewer playing a raw Xbox Series S recording of GTA 6. The window is 1280×720, so the stats read 720p; full screen on a 1440p monitor it outputs 1440p. The controls fade after 2 seconds.</sub>
+
+**▶ [Watch the 5-minute demo on YouTube](https://youtu.be/diSAizLyk08)**: the app, the benchmarks, and a live split-screen of the raw Xbox picture against CastLight.
 
 </div>
 
@@ -227,7 +229,7 @@ xcodebuild -project CastLight.xcodeproj -scheme CastLight -configuration Debug -
 xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build
 ```
 
-`71` tests across `20` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
+`73` tests across `21` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
 
 The app icon is drawn in code (`scripts/icon/draw-icon.swift`); `./scripts/make-app-icon.sh` renders it into every size the asset catalog needs.
 
