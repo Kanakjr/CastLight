@@ -194,7 +194,8 @@ struct FrameGeneratorTests {
         #expect(r.status == "idle · still picture", "status \(r.status)")
     }
 
-    @Test func alwaysDoubleGeneratesForNativeSixty() async throws {
+    @Test(.disabled(if: TestHardware.isVirtualMachine, "needs a real GPU: generating at 120 Hz in real time, a virtual machine's GPU falls behind"))
+    func alwaysDoubleGeneratesForNativeSixty() async throws {
         let r = try await run((0..<60).map { 60 + $0 * 3 }, target: .alwaysDouble)
         #expect(r.emits.filter(\.generated).count >= 20)
     }

@@ -17,7 +17,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Xcode
         env:
@@ -47,12 +47,12 @@ jobs:
           mkdir -p build
           xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build \
             -resultBundlePath build/CastLight.xcresult 2>&1 | tee build/xcodebuild.log \
-            | grep -E "error:|warning: .*\.swift|✘|Test run with|TEST (SUCCEEDED|FAILED)|BUILD (SUCCEEDED|FAILED)" \
+            | grep -E "error:|warning: .*\.swift|✘|skipped|Test run with|TEST (SUCCEEDED|FAILED)|BUILD (SUCCEEDED|FAILED)" \
             | grep -v "com.apple.linkd"
 
       - name: Test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: |
