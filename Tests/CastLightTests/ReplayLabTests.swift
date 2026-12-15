@@ -399,8 +399,10 @@ struct ReplayLabTests {
         var roundTrip: [Double] = []
         var flows: [[(forward: CVPixelBuffer, backward: CVPixelBuffer, ms: Double)?]] = []
         var conventionPSNR: [LabFlowWarp.Convention: [Double]] = [:]
-        let conventions = [1, -1, 8, -8].flatMap { s in
-            [false, true].map { LabFlowWarp.Convention(scale: Float(s), swapped: $0) }
+        // Candidate units: full-resolution pixels, or pixels of the flow buffer (frame width / flow width).
+        let ratio = Float(w) / Float(vtFlow[0].0?.flowWidth ?? w / 8)
+        let conventions = [1, -1, ratio, -ratio].flatMap { s in
+            [false, true].map { LabFlowWarp.Convention(scale: s, swapped: $0) }
         }
         var frcErrors: [String: String] = [:]
         var conversionMs: [Double] = []
