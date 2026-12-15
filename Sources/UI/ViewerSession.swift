@@ -48,7 +48,8 @@ final class ViewerSession: ObservableObject {
     private let audioEngine = CaptureAudioEngine()
     private let recorder = MediaRecorder()
     private var diagnostics: DiagnosticsRecorder?
-    private var latencyActivity: NSObjectProtocol?
+    /// Held from `start()` to `stop()`: low-latency scheduling, no idle system sleep and no idle display sleep.
+    private var playbackActivity: NSObjectProtocol?
     private var captureSource: CaptureSource?
     private var telemetryTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
@@ -80,10 +81,10 @@ final class ViewerSession: ObservableObject {
         }
 
         let settings = AppSettings.shared
-        if latencyActivity == nil {
-            latencyActivity = ProcessInfo.processInfo.beginActivity(
-                options: [.userInteractive, .latencyCritical],
-                reason: "Live HDMI Capture"
+        if playbackActivity == nil {
+            playbackActivity = ProcessInfo.processInfo.beginActivity(
+                options: Self.playbackActivityOptions,
+                reason: Self.activityReason(for: target.kind)
             )
         }
         audioEngine.start()
@@ -224,9 +225,25 @@ final class ViewerSession: ObservableObject {
         if let dir = diagnostics?.sessionDir { renderer?.frameTrace.write(to: dir.appendingPathComponent("frames.csv")) }
         diagnostics?.finish()
         diagnostics = nil
-        if let latencyActivity {
-            ProcessInfo.processInfo.endActivity(latencyActivity)
-            self.latencyActivity = nil
+        if let playbackActivity {
+            ProcessInfo.processInfo.endActivity(playbackActivity)
+            self.playbackActivity = nil
+        }
+    }
+
+    /// While a viewer plays: `.userInteractive` (which includes no idle system sleep), `.latencyCritical`, and
+    /// `.idleDisplaySleepDisabled`. A game played on the console's controller gives the Mac no keyboard or mouse
+    /// input, so without that last option the display goes dark after the idle time set in System Settings.
+    nonisolated static let playbackActivityOptions: ProcessInfo.ActivityOptions = [
+        .userInteractive, .latencyCritical, .idleDisplaySleepDisabled,
+    ]
+
+    /// The reason macOS shows for the activity (`pmset -g assertions`, Activity Monitor's Preventing Sleep column).
+    nonisolated static func activityReason(for kind: SourceKind) -> String {
+        switch kind {
+        case .uvcCard: return "Live HDMI Capture"
+        case .videoFile: return "Playing a recording"
+        case .simulator: return "Playing a test pattern"
         }
     }
 
