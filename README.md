@@ -179,7 +179,20 @@ xcodebuild -project CastLight.xcodeproj -scheme CastLight -configuration Debug -
 xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build
 ```
 
-Test suites (`17` tests across `7` suites): `AudioRingBufferTests`, `CubeLUTTests`, `DiagnosticsTests`, `FrameGeneratorTests`, `OpticalFlowTests`, `RenderPipelineTests`, and `UpscalerBenchmarkTests` (opt-in via `CASTLIGHT_BENCH_DIR`).
+`68` tests across `19` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
+
+### Replay lab
+
+```bash
+scripts/replay-lab.sh [reference.mov]
+```
+
+Decodes a raw reference recording frame by frame (the same frames on every run) and scores every upscaler and frame-gen engine against ground truth taken from the recording itself:
+
+- **Upscalers:** each frame is downscaled 1080p → 720p, upscaled back through the app's own render path, and compared with the real 1080p frame.
+- **Frame generation:** each engine builds a frame from the frames either side of it and is compared with the real frame in between. "Repeat" and "Blend" are the baselines to beat.
+
+Scores are luma PSNR and SSIM. The output folder (default `~/Movies/CastLight/ReplayLab/<date>`) holds `report.md`, `report.json`, and side-by-side crops with error maps. A run takes about 4 minutes.
 
 ---
 
