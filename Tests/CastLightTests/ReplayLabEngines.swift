@@ -174,7 +174,7 @@ final class LabFlowWarp {
         let scale: Float
         /// false: VideoToolbox's forward flow is earlier → later; true: it is later → earlier.
         let swapped: Bool
-        var description: String { "×\(Int(scale))\(swapped ? ", swapped" : "")" }
+        var description: String { String(format: "×%g", scale) + (swapped ? ", swapped" : "") }
     }
 
     let device: MTLDevice
@@ -330,6 +330,13 @@ final class LabMetalFXInterpolator {
               let prevV = warp.texture(earlierRGB, .rgba16Float), let currV = warp.texture(laterRGB, .rgba16Float),
               let dstV = warp.texture(out, .rgba16Float), let cmd = warp.queue.makeCommandBuffer() else { return nil }
         let prev = prevV.0, curr = currV.0, dst = dstV.0
+        // Fill the output with a known colour first, so "returned the input" can't be stale memory.
+        let clear = MTLRenderPassDescriptor()
+        clear.colorAttachments[0].texture = dst
+        clear.colorAttachments[0].loadAction = .clear
+        clear.colorAttachments[0].storeAction = .store
+        clear.colorAttachments[0].clearColor = MTLClearColor(red: 1, green: 0, blue: 1, alpha: 1)
+        cmd.makeRenderCommandEncoder(descriptor: clear)?.endEncoding()
         interpolator.colorTexture = curr
         interpolator.prevColorTexture = prev
         interpolator.motionTexture = warp.currToPrev
