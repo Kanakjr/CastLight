@@ -62,7 +62,7 @@ Still open:
 |---|---|---|---|
 | 10 | **Replay lab** — run the reference through any upscaler or frame-gen setting offline, frame-exact, and export metrics plus side-by-side images | Every later change gets an objective before/after on the same frames instead of "looks better live" | M |
 | 11 | **Fullscreen direct-to-display** (partly done in 18: the controls auto-hide and leave the view; the opaque layer and direct-to-display aren't checked) — opaque layer, hidden cursor, and the toolbar and stats auto-hide | macOS can skip the compositor, which saves about a frame of latency, and gives a clean picture | S–M |
-| 12 | **Ground-truth upscaler test** — capture the same scenes at native 1440p30 and at 1080p, then score each upscaler against real 1440p | Settles "which upscaler is best" with numbers, not opinion; the card supports 2K@30 | M |
+| 12 | **Ground-truth upscaler test** (the 4K route fails: the card drops pixels; see status) — capture the same scenes at native 1440p30 and at 1080p, then score each upscaler against real 1440p | Settles "which upscaler is best" with numbers, not opinion; the card supports 2K@30 | M |
 | 13 | **Next-gen frame generation** (tested: keep Apple ML; see status) — try `VTFrameRateConversion` / `VTOpticalFlow` and macOS 26 `MTLFXFrameInterpolator` against the current engines on the reference | Potentially cleaner motion at lower latency; the replay lab makes the comparison fair | M–L |
 | 14 | **Real latency measurement** — glass-to-glass with iPhone 240 fps slow-mo (controller press → screen change), 10 presses per mode | Today's figures measure only inside the app; this gives the real number for the README | S |
 | 15 | **Game-trained super-resolution model** — train a small Core ML upscaler on paired 1080p/1440p frames from item 12 | A model trained on this console's output could beat generic upscalers | L |
@@ -102,6 +102,13 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
     - VT's path goes through the app's own `VTSuperResolution`, so this also clears the live path.
   - Every output is softer than the real frame (gradient energy 0.42–1.02 of it).
   - PSNR penalises sharpening that people may still prefer. The numbers rank fidelity, not taste: judge the crops by eye, and use item 12 (real 1440p ground truth) for the live 1080p → 1440p case.
+
+**12. Ground-truth upscaler test: the free route doesn't work with this card (2026-12-16).** The Xbox offers only 1080p and 4K because the card tells it nothing about 1440p (its EDID), and the Xbox has no setting to force a resolution. The card offers the Mac 2560×1440 at 30 fps whatever comes in (it lists it with no signal at all), so from a 1080p signal that mode is the card's own upscale. Tried: Xbox at 4K, CastLight capturing 2560×1440 at 30 fps, raw ProRes 422 HQ recordings of the dashboard (`CastLight_2026-12-16_22-19-40.mov`) and GTA VI gameplay (`CastLight_2026-12-16_22-21-28.mov`) in `~/Movies/CastLight`.
+
+- The card shrinks 4K to 1440p by dropping every third row and column. The luma step between neighbouring pixels alternates: every second step is 1.5–1.9× the other, across and down, in every frame checked (dashboard and gameplay). A filtered resize shows no such pattern.
+- The energy above the 1080p limit (0.75–0.98 of Nyquist) is 0.9× the energy just below it (0.5–0.75) in gameplay and 1.04× on the dashboard; the same frames shrunk to 1080p and enlarged back give 0.09. The "extra detail" is aliasing: text and edges are stair-stepped, and live it looked worse than 1080p to you.
+- So neither card mode gives a real 1440p picture. What's left is an HDMI EDID emulator between the Xbox and the card that reports a 1440p display (for example a copy of the BenQ's EDID). The Xbox would then send 1440p, and the card should pass it through unscaled; the same pixel-step test checks that. Item 12 waits on that (not bought).
+- The Settings line "The card can also send 1440p at 30 fps for more detail" is wrong with this card unless the Xbox sends 1440p.
 
 **13. Next-gen frame generation: tested in the replay lab; nothing beats Apple ML enough to switch.** Three Apple engines the app doesn't use were added to the lab (test code only; the app is unchanged). They take 64-bit half-float RGBA, so frames go yuvs → RGBA → engine → yuvs through VideoToolbox and then the app's own renderer, like ground truth; that round trip alone scores 68.9 dB, so it doesn't affect the results. Results (`2026-12-15_10-21-33`, same 12 samples, middle frame from the frames either side of it, 66 ms apart):
 
