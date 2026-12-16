@@ -129,7 +129,20 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 - **Release DMG** (`scripts/release.sh`):
   - `--local` checked: the DMG verifies and mounts; the app inside has a valid signature, is arm64 only, carries the version and build number (commit count), and keeps the camera and microphone entitlements. Gatekeeper rejects it, as expected without a Developer ID.
   - The Developer ID + notarization path is untested: it needs an Apple Developer Program membership. **Parked:** no Apple developer account for now (your choice, 2026-12-15), so local installs use the self-signed certificate and release DMGs stay un-notarized.
-  - `.github/workflows/release.yml`: pushing a `v*` tag builds the DMG and attaches it to a **draft** release. It is signed and notarized when the Developer ID secrets exist, otherwise it's the `--local` build. Untested until a tag is pushed.
+  - `.github/workflows/release.yml`: pushing a `v*` tag builds the DMG and attaches it to a **draft** release. It is signed and notarized when the Developer ID secrets exist, otherwise it's the `--local` build.
+- **First release, v0.1.0 (prepared 2026-12-16, not tagged yet):**
+  - The notes are in `docs/releases/v0.1.0.md`; the workflow attaches them to the draft. They cover requirements, install, the first-open steps for an un-notarized app, what's in it, and limits.
+  - The README has a Download link and the same steps.
+  - Fixed on the way:
+    - the `.sha256` file held the build machine's full path, so `shasum -c` failed next to a download;
+    - the GitHub DMG was going to be called `CastLight-<version>-local.dmg` (now `--plain-name`).
+  - **Run by hand on GitHub** (run 49730670834, no tag, about 2 minutes): `CastLight-0.1.0.dmg`, ad hoc, arm64, 0.1.0 build 42, Xcode 26.6 with the macOS 26.5 SDK.
+    - Downloaded, its checksum verified.
+    - The app's signature and entitlements are intact.
+    - A copy started and ran with no errors.
+  - Not tested:
+    - the "Draft release" step, which only runs for a tag;
+    - Gatekeeper's first-open dialog on a Mac that downloaded it. `spctl` rejects the app, as expected. Apple documents Privacy & Security → Open Anyway for this case; some developers report "damaged" instead, so the notes also give the `xattr` command.
 
 **18. UI redesign and app icon: done.** You approved the mockup and icon A ("light beam") on 2026-12-15.
 
