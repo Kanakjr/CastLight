@@ -5,6 +5,9 @@
 #   DEVELOPER_ID_P12_BASE64, DEVELOPER_ID_P12_PASSWORD   the Developer ID Application certificate, exported as .p12
 #   NOTARY_KEY_P8_BASE64, NOTARY_KEY_ID, NOTARY_ISSUER_ID App Store Connect API key for notarization
 # Without them it builds the --local DMG (ad hoc, not notarized) and says so in the release notes.
+#
+# Release notes come from docs/releases/<tag>.md when that file exists. Run it by hand (Actions → Release → Run
+# workflow) to build the DMG as a downloadable artifact without making a release.
 name: Release
 
 on:
@@ -62,7 +65,7 @@ jobs:
             scripts/release.sh "${VERSION_ARGS[@]}"
           else
             echo "::warning::No Developer ID secrets: building an ad-hoc, un-notarized DMG"
-            scripts/release.sh --local "${VERSION_ARGS[@]}"
+            scripts/release.sh --local --plain-name "${VERSION_ARGS[@]}"
           fi
 
       - uses: actions/upload-artifact@v7
@@ -75,12 +78,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$P12" ]; then
-            NOTES="Signed with Developer ID and notarized by Apple."
+          NOTES="$RUNNER_TEMP/notes.md"
+          if [ -f "docs/releases/$GITHUB_REF_NAME.md" ]; then
+            cp "docs/releases/$GITHUB_REF_NAME.md" "$NOTES"
+          elif [ -n "$P12" ]; then
+            echo "Signed with Developer ID and notarized by Apple." > "$NOTES"
           else
-            NOTES="Not notarized: macOS blocks it on first open; allow it in System Settings → Privacy & Security."
+            echo "Not notarized: macOS blocks it on first open; allow it in System Settings → Privacy & Security." > "$NOTES"
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.sha256 --draft --title "CastLight ${GITHUB_REF_NAME#v}" --notes "$NOTES"
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/*.sha256 --draft --title "CastLight ${GITHUB_REF_NAME#v}" --notes-file "$NOTES"
 
       - name: Clean up keychain
         if: always() && env.P12 != ''

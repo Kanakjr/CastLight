@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds a release DMG in dist/ (docs/PLAN.md item 16).
 #
-#   scripts/release.sh [--version 1.2.3] [--local]
+#   scripts/release.sh [--version 1.2.3] [--local] [--plain-name]
 #
 # Default: signs with your "Developer ID Application" identity (hardened runtime, secure timestamp), notarizes with
 # Apple and staples the ticket, so the DMG opens on any Mac without warnings. Needs:
@@ -14,6 +14,9 @@
 # --local: no Developer ID needed and nothing is sent to Apple. Signs with the identity install.sh would use (ad hoc
 # if there is none) and skips notarization. Fine for this Mac; on another Mac, Gatekeeper blocks it until the user
 # allows it in System Settings → Privacy & Security.
+#
+# --plain-name: call the DMG CastLight-<version>.dmg even with --local (the GitHub release does this; its notes say
+# it isn't notarized). Without it, a --local DMG is CastLight-<version>-local.dmg.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,10 +26,12 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 
 VERSION=""
 LOCAL=0
+PLAIN_NAME=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
     --local) LOCAL=1; shift ;;
+    --plain-name) PLAIN_NAME=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -71,7 +76,7 @@ castlight_report_requirement "$APP"
 echo "==> Packaging..."
 mkdir -p "$ROOT_DIR/dist"
 SUFFIX=""
-[ "$LOCAL" = 1 ] && SUFFIX="-local"
+[ "$LOCAL" = 1 ] && [ "$PLAIN_NAME" = 0 ] && SUFFIX="-local"
 DMG="$ROOT_DIR/dist/CastLight-$VERSION$SUFFIX.dmg"
 ln -s /Applications "$STAGE/Applications"
 # hdiutil works on macOS 26 and 27 (27 calls it deprecated in favour of `diskutil image`); hide just that warning.
@@ -90,7 +95,8 @@ if [ "$LOCAL" = 0 ]; then
   spctl --assess --type open --context context:primary-signature -v "$DMG"
 fi
 
-shasum -a 256 "$DMG" | tee "$DMG.sha256"
+# Bare file name in the checksum file, so `shasum -c CastLight-<version>.dmg.sha256` works next to the download.
+(cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")") | tee "$DMG.sha256"
 echo "Done: $DMG"
 [ "$LOCAL" = 1 ] && echo "Not notarized: other Macs will block it until it's allowed in Privacy & Security."
 exit 0
