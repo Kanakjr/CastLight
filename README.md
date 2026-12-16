@@ -8,6 +8,7 @@
 
 Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via a USB 3.0 UVC capture card — zero Electron, zero OBS overhead, pure Swift + Metal.
 
+[![Download](https://img.shields.io/badge/Download-macOS%20DMG-2ee68d.svg?logo=apple&logoColor=white)](https://github.com/Kanakjr/CastLight/releases/latest)
 [![CI](https://github.com/Kanakjr/CastLight/actions/workflows/ci.yml/badge.svg)](https://github.com/Kanakjr/CastLight/actions/workflows/ci.yml)
 ![Platform: macOS 15+](https://img.shields.io/badge/platform-macOS%2015%2B-lightgrey.svg)
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
@@ -24,6 +25,8 @@ Built for playing an **Xbox Series S** (or any console/HDMI source) on a Mac via
 <sub>The viewer playing a raw Xbox Series S recording of GTA 6. The window is 1280×720, so the stats read 720p; full screen on a 1440p monitor it outputs 1440p. The controls fade after 2 seconds.</sub>
 
 **▶ [Watch the 5-minute demo on YouTube](https://youtu.be/diSAizLyk08)**: the app, the benchmarks, and a live split-screen of the raw Xbox picture against CastLight.
+
+**⬇ [Download CastLight](https://github.com/Kanakjr/CastLight/releases/latest)** for Apple Silicon Macs ([first-open steps](#download)).
 
 </div>
 
@@ -147,7 +150,7 @@ UVCCaptureSource (AVCaptureSession, alwaysDiscardsLateVideoFrames = true)
   - **Cadence detection**: classifies the last 12 unique-frame gaps as native 60, 30-in-60 game, irregular or still picture, so native 60 fps content and menus are bypassed instead of "doubled" and the status line says why.
   - **Apple ML (`VTLowLatencyFrameInterpolation`)**: Neural Engine interpolation at `≤1080p` on macOS 26+.
   - **GPU Pyramidal Optical Flow (`OpticalFlowEngine`)**: 4-level Metal compute bidirectional occlusion-aware synthesis for `1440p` or high-FPS modes.
-  - **Even output clock**: midpoint and real frames are released on strict timers locked to the capture clock (latency budget from the measured p90 generation time). In an offline replay of the reference clip this gives interval sd 1.9 ms and 0.5 missed refreshes/s at 60 Hz; live on the Xbox at 60 Hz fullscreen it currently delivers 51–59 fps with about 5 missed refreshes/s.
+  - **Even output clock**: midpoint and real frames are released on strict timers locked to the capture clock (latency budget from the measured p90 generation time). In an offline replay of the reference clip this gives interval sd 1.9 ms and 0.5 missed refreshes/s at 60 Hz; live on the Xbox at 60 Hz fullscreen with frame generation on it delivers a median 59.5 fps (p10 57) with 0.12 dropped frames/s.
 
 ### Controls, Simulation & Diagnostics
 
@@ -187,10 +190,20 @@ All of these are in the **Playback** and **File** menus too, so they work while 
 
 ## Requirements, Build & Install
 
-- **macOS 15.0+** (Apple Silicon recommended; `VTLowLatencyFrameInterpolation` & `VTLowLatencySuperResolutionScaler` require macOS 26+)
-- **Xcode 26+** (the code uses macOS 26 SDK APIs) with its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain` if `xcrun -f metal` finds nothing), and [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
+- **An Apple Silicon Mac** (arm64 only) on **macOS 15.0+**. `VTLowLatencyFrameInterpolation` and `VTLowLatencySuperResolutionScaler` (Apple ML frame generation and ML upscaling) need macOS 26+.
+- **A USB HDMI capture card** that shows up as a camera (UVC); see [Hardware Tested](#hardware-tested).
+- To build from source: **Xcode 26+** (the code uses macOS 26 SDK APIs) with its Metal toolchain (`xcodebuild -downloadComponent MetalToolchain` if `xcrun -f metal` finds nothing), and [`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 
-### Install directly to `/Applications/CastLight.app`
+### Download
+
+1. Download the DMG from the [latest release](https://github.com/Kanakjr/CastLight/releases/latest), open it and drag **CastLight** into **Applications**.
+2. Open CastLight. The release isn't notarized by Apple (there's no Apple developer account behind it), so macOS stops it the first time: click **Done**.
+3. In **System Settings → Privacy & Security**, scroll to **Security** and click **Open Anyway** next to the CastLight message, then **Open**. The button is there for about an hour after step 2.
+4. Allow **camera and microphone** access: macOS treats the capture card as both.
+
+If macOS says the app "is damaged" or **Open Anyway** doesn't appear, run `xattr -dr com.apple.quarantine /Applications/CastLight.app` in Terminal (only for a DMG from this repo's releases) and open it again. The release is signed ad hoc, so macOS asks for camera and microphone access again after each update.
+
+### Build from source and install to `/Applications/CastLight.app`
 
 ```bash
 git clone https://github.com/Kanakjr/CastLight.git
@@ -219,7 +232,7 @@ The notarized build needs an Apple Developer Program membership: its Developer I
 
 ### CI and releases
 
-GitHub Actions builds and runs the tests on every push and pull request (`.github/workflows/ci.yml`, `macos-26` runner, the same commands as above). Pushing a `v*` tag builds the DMG with `release.sh` and attaches it to a draft release for you to check and publish (`.github/workflows/release.yml`). It's signed and notarized when the Developer ID secrets listed in that file are set; otherwise it's the `--local` build.
+GitHub Actions builds and runs the tests on every push and pull request (`.github/workflows/ci.yml`, `macos-26` runner, the same commands as above). Pushing a `v*` tag builds the DMG with `release.sh` and attaches it, with its `.sha256` file, to a draft release for you to check and publish (`.github/workflows/release.yml`). The release notes come from `docs/releases/<tag>.md`. It's signed and notarized when the Developer ID secrets listed in that file are set; otherwise it's the `--local` build, named `CastLight-<version>.dmg`. Running the workflow by hand (Actions → Release → Run workflow) builds the DMG as a downloadable artifact without making a release.
 
 ### Manual Build & Unit Tests
 
