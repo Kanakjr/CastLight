@@ -19,6 +19,9 @@ struct PresentGate {
     let timeout: CFTimeInterval
     /// Always allow two (file playback).
     var deepQueue = false
+    /// Presents are given a time to appear, so one is normally still waiting when the next frame comes. With room for
+    /// one only, each frame was drawn late, and that made the next one later still: 27 of 480 dropped on an iPad.
+    var timedPresents = false
     private(set) var lockDetected = false
     private var started: [Int: CFTimeInterval] = [:]
     private var nextToken = 0
@@ -39,8 +42,11 @@ struct PresentGate {
     /// Presents still waiting for the display.
     var inFlight: Int { started.count }
 
+    /// Whether frame generation is adding frames.
+    func isGenerating(at now: CFTimeInterval) -> Bool { now - lastGeneratedAt < Self.generatedHold }
+
     func limit(at now: CFTimeInterval) -> Int {
-        deepQueue || lockDetected || now - lastGeneratedAt < Self.generatedHold ? 2 : 1
+        deepQueue || timedPresents || lockDetected || isGenerating(at: now) ? 2 : 1
     }
 
     /// Notes a frame handed to the renderer. Returns true when this call detects the half-rate lock (log it once).

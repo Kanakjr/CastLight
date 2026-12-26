@@ -67,7 +67,7 @@ Still open:
 | 14 | **Real latency measurement** — glass-to-glass with iPhone 240 fps slow-mo (controller press → screen change), 10 presses per mode | Today's figures measure only inside the app; this gives the real number for the README | S |
 | 15 | **Game-trained super-resolution model** — train a small Core ML upscaler on paired 1080p/1440p frames from item 12 | A model trained on this console's output could beat generic upscalers | L |
 | 16 | **CI and releases** (built; see status) — GitHub Actions build plus tests on every push; a signed, notarized DMG | Nobody else can install it today without Xcode | M |
-| 17 | **iPad version** — iPadOS 17+ supports USB capture cards | Plug the card into an iPad and play anywhere | L |
+| 17 | **iPad version** (built and running; see status) — iPadOS 17+ supports USB capture cards | Plug the card into an iPad and play anywhere | L |
 | 18 | **UI redesign and app icon** (done; see status) — a real icon; a home window with one Play button and three plain modes (Fastest, Balanced, Smoothest); advanced options in a ⌘, Settings window; test tools (simulator, clip loop) moved to a menu; viewer controls grouped, labelled and auto-hiding, and removed from the view in full screen | Today there's no icon, the home screen is a form of capture-format jargon, an orange warning argues against the default setting, and 10 unlabelled icons sit over the game | M–L |
 
 | 19 | **Keep the display awake while playing** (done; see status) — the viewer held "Live HDMI Capture" against system sleep but nothing against display sleep (`pmset -g assertions`, 2026-12-15), and this Mac turns the display off after 30 idle minutes | A game played only on the console's controller gives the Mac no input, so the screen could go dark mid-game | S |
@@ -176,3 +176,26 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 - **Test:** `PlaybackActivityTests` asks the power manager (`IOPMCopyAssertionsByProcess`) which assertions the activity creates. It finds `PreventUserIdleDisplaySleep` and `PreventUserIdleSystemSleep` while the activity is held and neither after it ends. Without the new option the test fails on the display check. 73 tests in 21 suites pass.
 - **Checked in the installed Release build (2026-12-16):** with File → Test Pattern → 1080p60 HDMI open, `pmset -g assertions` listed CastLight holding `PreventUserIdleSystemSleep` and `PreventUserIdleDisplaySleep`, both named "Playing a test pattern", and the system-wide display-sleep count was 1. After the viewer closed, CastLight held none and the count was 0. The monitor was back at 75 Hz after the full-screen 60 Hz switch.
 - **Not tested:** minimizing. The session stops only when its window closes (`onDisappear`, Esc, Close), so a minimized viewer most likely keeps the display awake too.
+
+**17. iPad version — built, running with the real card (2026-12-26).** Target `CastLightPad`: the Mac's engine with its own capture, sound and touch interface in `iPad/`. Installed by `scripts/install-ipad.sh`. Checked on an iPad Pro 11" (M2, 120 Hz, iPadOS 27.3) with the UGREEN card and the Xbox running GTA VI:
+
+- **Picture:** iPadOS offers the card at 1080p60 in 4:2:0 only (4:2:2 isn't listed, unlike on the Mac) and 1440p30. 60 fps in, 60 fps out, 5–6 ms of GPU time per frame with NIS at 2388×1343.
+- **Delay, card timestamp to screen:** about 14 ms with nothing added; 48–54 ms while frames are being added, depending on the mode. The card's own delay isn't included (item 14).
+- **Frame generation:** Apple ML takes 20 ms per frame while playing, inside the 28 ms a 30 fps game allows. At 60 frames a second it takes 17 ms, more than there is, so 60 → 120 isn't offered on the iPad. Optical flow: 8 ms fast, 10 ms quality.
+- **Even motion:** the Mac's pacer did badly on this display (16% of frames on screen for exactly 16.7 ms). The iPad's display can be told when to show a frame instead:
+
+| Timing, frame generation on | Frames lasting exactly 16.7 ms | Delay | Used by |
+|---|---|---|---|
+| As soon as drawn (trial build) | 50% | 44 ms | |
+| Fixed lead (`PresentClock`, 4 ms handover) | 85% and 96% (two runs) | 48–49 ms | Balanced |
+| Held for 1/60 s | 100% | 54 ms | Smoothest |
+
+  Each run is 8 seconds of GTA VI from the card, with 0 or 1 frames dropped. Locking frames to the display's own refreshes (1/240 or 1/120 s) was tried and was no better than the fixed lead. Without added frames, Smoothest drops none and takes 18 ms (one present waiting at a time had dropped 27 of about 480 and taken 30 ms); Fastest takes 14 ms.
+- **What's drawn over the picture matters:** a message with a glass background upset the timing for the 2.8 s it showed (16% to 0% even), most likely because the system has to blur the moving picture behind it. With a plain background the same test went from 31% to 62% overall (one run each). The control bar and the settings panel are still glass and probably have the same effect while they're open; that wasn't measured by itself. With the stats shown, 77% of frames are even.
+- **Footage with an uneven frame rate:** a 20-second clip where the game itself skips and repeats frames makes frame generation switch on and off, and about 50 of 530 frames were dropped. Live play had none of this in these runs. The detection is shared with the Mac.
+- **Recording and screenshots:** work, with the card's sound in the file and at most 1 of 418 frames left out of a recording from the card. In Balanced, 62–70% of frames are even on screen while recording.
+- **Leaving and returning:** a recording is finished and saved on the way out, and picture and sound come back by themselves.
+- **Sound:** the card's USB audio, read and played in one callback, no input errors. It's only read while the route says the input is USB, so the iPad's own microphone can't be heard.
+- **Heat:** normal through about 3.5 minutes of play with frame generation. Frame generation pauses by itself if the iPad reports it's hot; that hasn't happened yet, so it's untested.
+- **Limits:** a free Apple ID signs it for 7 days at a time.
+- **Not checked on the iPad yet:** plugging the card in while the app is open, Bluetooth sound, Split View, and sessions longer than about 3.5 minutes.

@@ -2,7 +2,6 @@ import Foundation
 import AVFoundation
 import CoreVideo
 import CoreImage
-import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -59,15 +58,24 @@ final class MediaRecorder: @unchecked Sendable {
     var onFailure: (@Sendable (String) -> Void)?
 
     static var screenshotsDir: URL {
+        #if os(iOS)
+        // Documents is what the Files app shows under On My iPad → CastLight.
+        let dir = URL.documentsDirectory.appendingPathComponent("Screenshots", isDirectory: true)
+        #else
         let dir = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CastLight", isDirectory: true)
+        #endif
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
     static var recordingsDir: URL {
+        #if os(iOS)
+        let dir = URL.documentsDirectory.appendingPathComponent("Recordings", isDirectory: true)
+        #else
         let dir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CastLight", isDirectory: true)
+        #endif
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

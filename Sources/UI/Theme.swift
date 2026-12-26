@@ -1,5 +1,7 @@
 import SwiftUI
+#if canImport(AppKit)
 import AppKit
+#endif
 
 enum CastTheme {
     /// Mint teal from the app icon.
@@ -34,12 +36,18 @@ struct CastPrimaryButtonStyle: ButtonStyle {
 struct AppIconImage: View {
     var size: CGFloat = 48
     var body: some View {
-        Image(nsImage: NSApplication.shared.applicationIconImage)
+        icon
             .resizable()
             .interpolation(.high)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
+
+    #if canImport(AppKit)
+    private var icon: Image { Image(nsImage: NSApplication.shared.applicationIconImage) }
+    #else
+    private var icon: Image { Image("AppMark") }
+    #endif
 }
 
 extension View {
