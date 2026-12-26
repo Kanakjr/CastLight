@@ -221,6 +221,21 @@ macOS remembers the camera and microphone permission by the app's code signature
 
 The first install that signs with it shows a keychain dialog asking to let `codesign` use the key; Always Allow stops that dialog coming back. After that, macOS asks for camera and microphone access once more and then remembers.
 
+### iPad
+
+The iPad app is the same engine with its own capture, sound and touch interface. Plug the capture card into the iPad's USB-C port and the game starts by itself.
+
+```bash
+./scripts/install-ipad.sh
+```
+
+It builds the app and installs it on a paired iPad over USB or Wi-Fi. You need Xcode signed in with an Apple ID, Developer Mode on the iPad (Settings → Privacy & Security), and an iPad with USB-C on **iPadOS 26+**. A free Apple ID works, with Apple's limits: the app stops opening after 7 days until you run the script again, and the iPad can hold three such apps. Your settings and recordings are kept.
+
+- iPadOS treats the card as a camera and a microphone, so allow both. The iPad's own microphone is never played or recorded.
+- Tap the picture for the controls. Pinch or double-tap to switch between the whole picture and filling the screen.
+- The card runs off the iPad's battery. To charge while you play, use a USB-C hub with power input.
+- Recordings and screenshots are in the Files app, under On My iPad → CastLight.
+
 ### Release DMG
 
 ```bash
@@ -242,7 +257,7 @@ xcodebuild -project CastLight.xcodeproj -scheme CastLight -configuration Debug -
 xcodebuild test -project CastLight.xcodeproj -scheme CastLight -derivedDataPath build
 ```
 
-`73` tests across `21` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
+`81` tests across `23` suites. Three are opt-in and skip themselves in a normal run: `ReferenceReplayTests` (`CASTLIGHT_REFERENCE`), `UpscalerBenchmarkTests` (`CASTLIGHT_BENCH_DIR`) and the replay lab below.
 
 The app icon is drawn in code (`scripts/icon/draw-icon.swift`); `./scripts/make-app-icon.sh` renders it into every size the asset catalog needs.
 
@@ -271,6 +286,7 @@ Compare **NVIDIA NIS (Directional)**, **Apple MetalFX Spatial**, **AMD FSR 1.0 (
 
 - **Console:** Xbox Series S (`1080p` @ `60 Hz` HDMI output; `30 fps` Quality Mode games)
 - **Capture Card:** UGREEN 15389 (`MACROSILICON`, USB 3.0 `5 Gbps`, `yuvs` / `420v`)
+- **iPad:** iPad Pro 11" (4th generation, M2, 120 Hz), iPadOS `27.3`
 - **Mac:** Apple M4, 24 GB unified memory, macOS `26+` / BenQ GW2790QT (`2560×1440`, `75 Hz`)
 
 ---

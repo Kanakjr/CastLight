@@ -1,5 +1,9 @@
 import Foundation
+#if os(iOS)
+import AVFAudio
+#else
 import CoreAudio
+#endif
 
 /// Automatic lip-sync: delays captured audio so it leaves the speakers when the matching video frame is on screen.
 ///
@@ -7,10 +11,20 @@ import CoreAudio
 /// generation off, ~40–50 ms with it on). Audio reaches the ears after the ring buffer (`delay` + cushion) plus the
 /// output device's own latency. Without compensation audio runs ahead of the picture by the difference.
 enum LipSync {
+    #if os(iOS)
+    /// The iPad reads the card and feeds the speakers in one audio callback, so nothing is buffered beyond the delay.
+    static let ringCushionMs = 0.0
+    #else
     /// `AudioRingBuffer` keeps `delay + 12 ms` buffered (`+ 8 ms` when the delay is ~0).
     static let ringCushionMs = 12.0
+    #endif
     /// Ignore changes smaller than this: each change briefly pads or trims the audio stream.
+    #if os(iOS)
+    /// Measured latency wanders by about ±5 ms on the iPad; nobody hears 10 ms, but they may hear constant corrections.
+    static let hysteresisMs = 10.0
+    #else
     static let hysteresisMs = 4.0
+    #endif
 
     static func autoDelayMs(videoLatencyMs: Double, outputLatencyMs: Double, trimMs: Double) -> Double {
         guard videoLatencyMs > 0 else { return max(0, trimMs) }
@@ -23,6 +37,21 @@ enum LipSync {
         let isBluetooth: Bool
     }
 
+    #if os(iOS)
+    /// Everything between the card's sound arriving and it being heard: input and output hardware latency plus one IO
+    /// buffer each way, as reported by the audio session.
+    static func defaultOutputDevice() -> OutputDevice? {
+        let session = AVAudioSession.sharedInstance()
+        guard let out = session.currentRoute.outputs.first else { return nil }
+        let bluetooth: Set<AVAudioSession.Port> = [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP]
+        let input = session.currentRoute.inputs.isEmpty ? 0 : session.inputLatency + session.ioBufferDuration
+        return OutputDevice(
+            name: out.portName,
+            latencyMs: (session.outputLatency + session.ioBufferDuration + input) * 1000,
+            isBluetooth: bluetooth.contains(out.portType)
+        )
+    }
+    #else
     /// Presentation latency of the current default output device (device + stream latency, safety offset and IO
     /// buffer), as reported by Core Audio.
     static func defaultOutputDevice() -> OutputDevice? {
@@ -74,4 +103,5 @@ enum LipSync {
             isBluetooth: transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
         )
     }
+    #endif
 }

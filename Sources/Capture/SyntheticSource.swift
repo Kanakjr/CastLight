@@ -3,7 +3,15 @@ import CoreVideo
 import CoreGraphics
 import CoreText
 import QuartzCore
+#if canImport(AppKit)
 import AppKit
+private typealias PlatformFont = NSFont
+private typealias PlatformColor = NSColor
+#else
+import UIKit
+private typealias PlatformFont = UIFont
+private typealias PlatformColor = UIColor
+#endif
 
 /// Real-time synthetic HDMI capture simulator for developing and testing upscaling, debanding,
 /// 4:2:2 vs 4:2:0 chroma, 30-in-60 repeat frame generation, LUTs, and audio lip-sync without a console.
@@ -205,8 +213,8 @@ final class SyntheticSource: CaptureSource, @unchecked Sendable {
             // Crisp HUD overlay text
             let label = String(format: "CASTLIGHT SIM  %dx%d  GAME %.0f FPS  FRAME #%d", w, h, profile.gameFPS, step)
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedSystemFont(ofSize: max(18, CGFloat(h) / 36), weight: .bold),
-                .foregroundColor: NSColor(red: 1.0, green: 0.25, blue: 0.25, alpha: 1)
+                .font: PlatformFont.monospacedSystemFont(ofSize: max(18, CGFloat(h) / 36), weight: .bold),
+                .foregroundColor: PlatformColor(red: 1.0, green: 0.25, blue: 0.25, alpha: 1)
             ]
             let attrStr = NSAttributedString(string: label, attributes: attrs)
             let line = CTLineCreateWithAttributedString(attrStr)

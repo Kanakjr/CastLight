@@ -40,7 +40,7 @@ struct StatsPill: View {
             Text(String(format: "%.0f fps", telemetry.outputFPS))
             if telemetry.outputHeight > 0 {
                 Text("·").foregroundStyle(CastTheme.secondaryText)
-                Text("\(telemetry.outputHeight)p")
+                Text(verbatim: "\(telemetry.outputHeight)p")
             }
             if telemetry.latencyMs > 0 {
                 Text("·").foregroundStyle(CastTheme.secondaryText)

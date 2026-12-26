@@ -8,6 +8,9 @@ import CoreVideo
 import CoreMedia
 import QuartzCore
 import simd
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum RenderFrameSource: @unchecked Sendable {
     case pixelBuffer(CVPixelBuffer)
@@ -21,6 +24,8 @@ struct RenderInputFrame: @unchecked Sendable {
     let isGenerated: Bool
     /// Assigned by the renderer on arrival (`FrameTrace`).
     var traceID = -1
+    /// When it was handed to the renderer.
+    var releasedAt: CFTimeInterval = 0
 }
 
 /// Zero-copy Metal + MetalFX + VideoToolbox ML video renderer.
@@ -111,6 +116,15 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     var customLUTPath: String { get { read(\.customLUTPath) } set { write(\.customLUTPath, newValue) } }
     var splitScreenEnabled: Bool { get { read(\.splitScreenEnabled) } set { write(\.splitScreenEnabled, newValue) } }
     var splitScreenPosition: Double { get { read(\.splitScreenPosition) } set { write(\.splitScreenPosition, newValue) } }
+
+    /// How frames are timed on screen: while frame generation is adding frames, and otherwise. The Mac leaves both at
+    /// `.immediate` and paces with `framePacing` instead.
+    func setPresentTiming(generating: PresentTiming, otherwise: PresentTiming) {
+        lock.lock(); timingWhileGenerating = generating; timingOtherwise = otherwise; lock.unlock()
+    }
+    private var timingWhileGenerating: PresentTiming = .immediate
+    private var timingOtherwise: PresentTiming = .immediate
+    private var presentClock = PresentClock()
 
     var framePacing: Bool {
         get { lock.lock(); defer { lock.unlock() }; return paced }
@@ -210,16 +224,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         }
         self.device = device
         self.commandQueue = queue
-        if let lib = try? device.makeDefaultLibrary(bundle: .main) {
-            self.shaderLibrary = lib
-        } else {
-            let bundleCandidates: [Bundle] = [.main, Bundle(for: MetalVideoRenderer.self)]
-            let url = bundleCandidates.compactMap { $0.url(forResource: "Shaders", withExtension: "metal") }.first
-            guard let url, let source = try? String(contentsOf: url, encoding: .utf8) else {
-                throw SetupError(errorDescription: "Missing Shaders.metal resource in app bundle.")
-            }
-            self.shaderLibrary = try device.makeLibrary(source: source, options: nil)
-        }
+        self.shaderLibrary = try Self.loadLibrary(device)
         super.init()
 
         CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
@@ -252,6 +257,31 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         dummyLUTTexture = Self.makeDummy3DTexture(device: device)
     }
 
+    private static let libraryLock = NSLock()
+    nonisolated(unsafe) private static var compiledLibrary: MTLLibrary?
+
+    /// The shaders are compiled from source at run time, once per launch; later renderers reuse the result.
+    static func loadLibrary(_ device: MTLDevice) throws -> MTLLibrary {
+        try libraryLock.withLock {
+            if let compiledLibrary, compiledLibrary.device === device { return compiledLibrary }
+            let library: MTLLibrary
+            if let lib = try? device.makeDefaultLibrary(bundle: .main) {
+                library = lib
+            } else {
+                let bundleCandidates: [Bundle] = [.main, Bundle(for: MetalVideoRenderer.self)]
+                let url = bundleCandidates.compactMap { $0.url(forResource: "Shaders", withExtension: "metal") }.first
+                guard let url, let source = try? String(contentsOf: url, encoding: .utf8) else {
+                    throw SetupError(errorDescription: "Missing Shaders.metal resource in app bundle.")
+                }
+                let t0 = CACurrentMediaTime()
+                library = try device.makeLibrary(source: source, options: nil)
+                log("Render", String(format: "Shaders compiled in %.0f ms", (CACurrentMediaTime() - t0) * 1000))
+            }
+            compiledLibrary = library
+            return library
+        }
+    }
+
     func configure(_ view: MTKView) {
         view.device = device
         view.colorPixelFormat = .bgra8Unorm
@@ -259,7 +289,9 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         view.framebufferOnly = true
         if let metalLayer = view.layer as? CAMetalLayer {
             metalLayer.maximumDrawableCount = 2   // drawArrival sets it to the present gate's limit + 1
+            #if os(macOS)
             metalLayer.displaySyncEnabled = true
+            #endif
         }
         view.preferredFramesPerSecond = 120
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -334,7 +366,19 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
 
     let frameTrace = FrameTrace()
 
+    /// While true, frames are ignored and nothing is drawn: iPadOS refuses GPU work from an app in the background.
+    var suspended: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _suspended }
+        set {
+            lock.lock(); defer { lock.unlock() }
+            _suspended = newValue
+            if newValue { pending = nil; redrawRequested = false }
+        }
+    }
+    private var _suspended = false
+
     func enqueue(_ incoming: RenderInputFrame) {
+        guard !suspended else { return }
         var frame = incoming
         frame.traceID = frameTrace.arrived(generated: frame.isGenerated, ptsNs: frame.ptsNs, sourceAt: frame.arrivedAt,
                                            at: CACurrentMediaTime())
@@ -354,6 +398,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             }
         }
         let now = CACurrentMediaTime()
+        frame.releasedAt = now
         lock.lock()
         lastArrival = now
         let lockFound = presentGate.arrived(generated: frame.isGenerated, at: now)
@@ -468,6 +513,7 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     }
 
     func draw(in view: MTKView) {
+        guard !suspended else { return }
         let tickTime = CACurrentMediaTime()
         lock.lock()
         let config = self.config
@@ -483,7 +529,11 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             metalLayer.wantsExtendedDynamicRangeContent = wantEDR
             metalLayer.colorspace = CGColorSpace(name: wantEDR ? CGColorSpace.extendedLinearSRGB : CGColorSpace.sRGB)
         }
+        #if os(macOS)
         let headroom = Float(view.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1)
+        #else
+        let headroom = Float(view.window?.windowScene?.screen.currentEDRHeadroom ?? 1)
+        #endif
         let width = Int(view.drawableSize.width), height = Int(view.drawableSize.height)
         let key = LayoutKey(config: config, width: width, height: height, edrDrawable: wantEDR)
 
@@ -822,11 +872,25 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
         if let presentedHook {
             Self.whenPresented(drawable, cmd) { time in presentedHook(time) }
         }
-        cmd.present(drawable)
+        let releasedAt = item?.releasedAt ?? 0
+        let (timingNow, due) = lock.withLock {
+            let t = presentGate.isGenerating(at: CACurrentMediaTime()) ? timingWhileGenerating : timingOtherwise
+            return (t, releasedAt > 0 ? presentClock.target(releasedAt: releasedAt) : nil)
+        }
+        switch (timingNow, due) {
+        case (.held, _):
+            cmd.present(drawable, afterMinimumDuration: PresentTiming.hold)
+        case (.steady, let due?):
+            cmd.present(drawable, atTime: due)
+            if let item { frameTrace.due(item.traceID, at: due) }
+        default:
+            cmd.present(drawable)
+        }
         if let traceID = item?.traceID {
-            cmd.addCompletedHandler { [timing, frameTrace] cb in
+            cmd.addCompletedHandler { [weak self, timing, frameTrace] cb in
                 timing.add(gpu: (cb.gpuEndTime - cb.gpuStartTime) * 1000, total: (CACurrentMediaTime() - encodeStart) * 1000)
                 frameTrace.gpu(traceID, start: cb.gpuStartTime, end: cb.gpuEndTime)
+                if releasedAt > 0 { self?.noteFinished(after: cb.gpuEndTime - releasedAt) }
             }
             frameTrace.committed(traceID, at: CACurrentMediaTime())
         }
@@ -840,6 +904,10 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
             lock.unlock()
         }
         return true
+    }
+
+    private func noteFinished(after seconds: CFTimeInterval) {
+        lock.lock(); presentClock.finished(after: seconds); lock.unlock()
     }
 
     private static func whenPresented(_ drawable: CAMetalDrawable, _ cmd: MTLCommandBuffer, _ body: @escaping (CFTimeInterval) -> Void) {

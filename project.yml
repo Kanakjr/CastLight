@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: app.castlight
   deploymentTarget:
     macOS: "15.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
@@ -58,6 +59,8 @@ targets:
     platform: macOS
     sources:
       - Tests/CastLightTests
+      # Plain logic from the iPad app, tested here because a free signing team can't run tests on the iPad.
+      - iPad/Sources/DelayLine.swift
     dependencies:
       - target: CastLight
     settings:
@@ -65,3 +68,66 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.castlight.CastLightTests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_STRICT_CONCURRENCY: minimal
+  # The iPad app: the same engine (Sources/Render, Capture, Audio, Diagnostics) with its own capture, audio and
+  # interface in iPad/Sources. Built and installed by scripts/install-ipad.sh, which supplies the signing team.
+  CastLightPad:
+    type: application
+    platform: iOS
+    sources:
+      - iPad/Sources
+      - path: iPad/Resources
+      - Sources/App/Log.swift
+      - Sources/App/Settings.swift
+      - Sources/App/ViewerLaunchTarget.swift
+      - Sources/Audio/LipSync.swift
+      - Sources/Capture/CaptureSource.swift
+      - Sources/Capture/CaptureFormatPicker.swift
+      - Sources/Capture/MediaRecorder.swift
+      - Sources/Capture/SyntheticSource.swift
+      - Sources/Capture/VideoFileSource.swift
+      - Sources/Diagnostics
+      - path: Sources/Render
+        excludes:
+          - DisplayRefreshMatcher.swift
+      - Sources/UI/ViewerSession.swift
+      - Sources/UI/Theme.swift
+      - Sources/UI/StatsOverlay.swift
+      # Shipped as source and compiled once per launch, so building the iPad app doesn't need the Metal toolchain download.
+      - path: Resources/Shaders.metal
+        buildPhase:
+          copyFiles:
+            destination: resources
+    info:
+      path: iPad/Info.plist
+      properties:
+        CFBundleDisplayName: CastLight
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSApplicationCategoryType: public.app-category.games
+        NSCameraUsageDescription: CastLight shows the live HDMI picture from your USB capture card. iPadOS treats the card as a camera.
+        NSMicrophoneUsageDescription: CastLight plays the live HDMI sound from your USB capture card. iPadOS treats the card as a microphone. The iPad's own microphone is never played or recorded.
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.castlight.ipad
+        PRODUCT_NAME: CastLight
+        PRODUCT_MODULE_NAME: CastLight
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_DEBUG_DYLIB: NO
+        SUPPORTS_MACCATALYST: NO
+        SWIFT_OBJC_BRIDGING_HEADER: iPad/Sources/CastLightPad-Bridging-Header.h

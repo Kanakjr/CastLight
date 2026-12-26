@@ -63,14 +63,14 @@ struct RenderPipelineTests {
     @Test func externalCaptureDeviceFormatSelectionPrefersYUVSAtRequestedSize() {
         let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .video, position: .unspecified)
         guard let dev = discovery.devices.first else { return }
-        if let f1080 = UVCCaptureSource.pickFormat(device: dev, width: 1920, height: 1080, fps: 60, pref: .autoBestChroma) {
+        if let f1080 = CaptureFormatPicker.pickFormat(device: dev, width: 1920, height: 1080, fps: 60, pref: .autoBestChroma) {
             let dims = CMVideoFormatDescriptionGetDimensions(f1080.format.formatDescription)
             let sub = CMFormatDescriptionGetMediaSubType(f1080.format.formatDescription)
             #expect(dims.width == 1920 && dims.height == 1080)
             #expect(abs(f1080.fps - 60) < 0.05)
             #expect(sub == kCVPixelFormatType_422YpCbCr8_yuvs)
         }
-        if let f1440 = UVCCaptureSource.pickFormat(device: dev, width: 2560, height: 1440, fps: 30, pref: .yuv420) {
+        if let f1440 = CaptureFormatPicker.pickFormat(device: dev, width: 2560, height: 1440, fps: 30, pref: .yuv420) {
             let dims = CMVideoFormatDescriptionGetDimensions(f1440.format.formatDescription)
             let sub = CMFormatDescriptionGetMediaSubType(f1440.format.formatDescription)
             #expect(dims.width == 2560 && dims.height == 1440)

@@ -2,7 +2,12 @@ import Foundation
 import SwiftUI
 import CoreVideo
 import QuartzCore
+import AVFoundation
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 
 struct ViewerTelemetry {
     var sourceLabel = "-"
@@ -57,7 +62,7 @@ final class ViewerSession: ObservableObject {
     private var snapshotInFlight = false
     private var recordProcessed = true
     private let recStateLock = NSLock()
-    private var _recordingActive = false
+    nonisolated(unsafe) private var _recordingActive = false
 
     init(target: ViewerLaunchTarget) {
         self.target = target
@@ -87,7 +92,13 @@ final class ViewerSession: ObservableObject {
                 reason: Self.activityReason(for: target.kind)
             )
         }
+        #if os(iOS)
+        audioEngine.usesCard = target.kind == .uvcCard
+        // The card's sound is started below, once microphone access is settled.
+        if target.kind != .uvcCard { audioEngine.start() }
+        #else
         audioEngine.start()
+        #endif
 
         if settings.diagnosticsEnabled {
             diagnostics = DiagnosticsRecorder(
@@ -101,6 +112,31 @@ final class ViewerSession: ObservableObject {
         let source: CaptureSource
         switch target.kind {
         case .uvcCard:
+            #if os(iOS)
+            // The picture comes from the capture session; the card's sound is read by the audio engine itself, in the
+            // same callback that feeds the speakers.
+            let card = CardCaptureSource(
+                deviceID: target.deviceID ?? settings.selectedVideoDeviceID,
+                preferredWidth: settings.preferredWidth,
+                preferredHeight: settings.preferredHeight,
+                preferredFPS: settings.preferredFPS,
+                pixelFormatPref: settings.pixelFormatPreference
+            )
+            audioEngine.onCardPCM = { [weak self, weak card] ptr, frames, hostSeconds in
+                guard let self, let card, self.recStateLock.withLock({ self._recordingActive }) else { return }
+                let ptsNs = card.mediaClockNs(hostSeconds: hostSeconds)
+                let arr = Array(UnsafeBufferPointer(start: ptr, count: frames * 2))
+                self.recorder.appendAudio(interleavedStereo: arr, sampleRate: CaptureAudioEngine.sampleRate,
+                                          ptsSeconds: Double(ptsNs) / 1_000_000_000.0)
+            }
+            card.onAccessDecided = { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.captureSource != nil, self.renderer?.suspended != true else { return }
+                    self.audioEngine.start()
+                }
+            }
+            source = card
+            #else
             source = UVCCaptureSource(
                 videoDeviceID: target.deviceID ?? settings.selectedVideoDeviceID,
                 audioDeviceID: settings.audioEnabled ? settings.selectedAudioDeviceID : nil,
@@ -109,6 +145,7 @@ final class ViewerSession: ObservableObject {
                 preferredFPS: settings.preferredFPS,
                 pixelFormatPref: settings.pixelFormatPreference
             )
+            #endif
         case .simulator:
             source = SyntheticSource(profile: target.simulatorProfile ?? settings.simulatorProfile)
         case .videoFile:
@@ -132,12 +169,19 @@ final class ViewerSession: ObservableObject {
                     self.recorder.appendVideo(pixelBuffer: frame.pixelBuffer, ptsSeconds: Double(frame.ptsNs) / 1_000_000_000.0)
                 }
             }
+            #if os(iOS)
+            self?.audioEngine.notePicture(ptsNs: frame.ptsNs, at: frame.arrivedAt)
+            #endif
             frameGen?.ingest(frame)
         }
 
         source.onAudioPCM = { [weak self] ptr, frames, sampleRate, _, ptsNs in
             guard let self else { return }
+            #if os(iOS)
+            self.audioEngine.enqueue(samples: ptr, frameCount: frames, sampleRate: sampleRate, ptsNs: ptsNs)
+            #else
             self.audioEngine.enqueue(samples: ptr, frameCount: frames, sampleRate: sampleRate)
+            #endif
             self.recStateLock.lock()
             let rec = self._recordingActive
             self.recStateLock.unlock()
@@ -159,6 +203,9 @@ final class ViewerSession: ObservableObject {
                 let drawDims = renderer.drawableDimensions
                 let curDiag = self.diagnostics
                 self.updateAutoLipSync(force: false)
+                #if os(iOS)
+                self.updateThermalHold()
+                #endif
                 self.telemetry = ViewerTelemetry(
                     sourceLabel: self.target.title,
                     inputResolution: dims.0 > 0 ? "\(dims.0)×\(dims.1)" : "-",
@@ -177,7 +224,7 @@ final class ViewerSession: ObservableObject {
                     audioSyncSummary: self.audioSyncSummary,
                     snapshotsSaved: curDiag?.totalSnapshotsSaved ?? 0,
                     diagnosticsActive: curDiag != nil,
-                    outputHeight: drawDims.1,
+                    outputHeight: Self.pictureHeight(source: dims, screen: drawDims),
                     latencyMs: renderer.avgLatencyMs
                 )
 
@@ -206,7 +253,7 @@ final class ViewerSession: ObservableObject {
                     )
                 }
 
-                if let curDiag, !self.snapshotInFlight, dims.0 > 0, curDiag.shouldTakeAutoSnapshot() {
+                if Self.takesAutoSnapshots, let curDiag, !self.snapshotInFlight, dims.0 > 0, curDiag.shouldTakeAutoSnapshot() {
                     self.capturePair(isAuto: true, showToastOnSave: false)
                 }
             }
@@ -247,6 +294,42 @@ final class ViewerSession: ObservableObject {
         }
     }
 
+    #if os(iOS)
+    /// Called when the app leaves or returns to the screen. In the background iPadOS stops the capture card and
+    /// refuses GPU and video-processor work, so everything pauses; a recording is finished first.
+    func setForeground(_ foreground: Bool) {
+        guard captureSource != nil, let renderer, let frameGen else { return }
+        if foreground {
+            guard renderer.suspended else { return }
+            frameGen.reset()
+            renderer.suspended = false
+            audioEngine.start()
+        } else {
+            guard !renderer.suspended else { return }
+            if isRecording { toggleRecording() }
+            renderer.suspended = true
+            audioEngine.stop()
+            // iPadOS may end a suspended app without telling it, so keep what's been measured so far.
+            if let dir = diagnostics?.sessionDir { renderer.frameTrace.write(to: dir.appendingPathComponent("frames.csv")) }
+        }
+    }
+
+    /// Frame generation is held off while the iPad is hot, so it cools down instead of iPadOS slowing everything.
+    @Published private(set) var heldForHeat = false
+
+    private func updateThermalHold() {
+        let state = ProcessInfo.processInfo.thermalState
+        let hold = state == .critical || state == .serious || (heldForHeat && state == .fair)
+        guard hold != heldForHeat else { return }
+        heldForHeat = hold
+        log("App", "Thermal state \(state.rawValue): frame generation \(hold ? "held" : "allowed")")
+        applySettings()
+        if AppSettings.shared.frameGenMode != .off {
+            showToast(hold ? "The iPad is hot, so extra frames are paused" : "The iPad has cooled down, extra frames are back")
+        }
+    }
+    #endif
+
     func applySettings() {
         let s = AppSettings.shared
         renderer?.scaling = s.scaling
@@ -260,14 +343,27 @@ final class ViewerSession: ObservableObject {
         renderer?.chromaUpsampling = s.chromaUpsampling
         renderer?.videoRange = s.videoRange
         renderer?.drawOnArrival = s.drawOnArrival
+        #if os(macOS)
         renderer?.framePacing = s.framePacing
+        #endif
         renderer?.lutPreset = s.lutPreset
         renderer?.lutIntensity = s.lutIntensity
         renderer?.customLUTPath = s.customLUTPath
         renderer?.splitScreenEnabled = s.splitScreenEnabled
         renderer?.splitScreenPosition = s.splitScreenPosition
 
+        #if os(iOS)
+        // The iPad's display can be told when to show a frame, which beats the Mac's tick-driven pacer.
+        renderer?.framePacing = false
+        if s.framePacing {
+            renderer?.setPresentTiming(generating: .held, otherwise: .steady)
+        } else {
+            renderer?.setPresentTiming(generating: .steady, otherwise: .immediate)
+        }
+        frameGen?.mode = heldForHeat ? .off : s.frameGenMode
+        #else
         frameGen?.mode = s.frameGenMode
+        #endif
         frameGen?.targetMode = s.frameGenTarget
         frameGen?.videoRange = s.videoRange
 
@@ -316,6 +412,15 @@ final class ViewerSession: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Full-size before/after PNGs every so often. Not on the iPad: each pair costs GPU time and storage mid-game.
+    private static var takesAutoSnapshots: Bool {
+        #if os(iOS)
+        false
+        #else
+        true
+        #endif
     }
 
     func captureReferenceSnapshotNow() {
@@ -488,6 +593,15 @@ final class ViewerSession: ObservableObject {
             "presentJitterMs": (iv.sd * 100).rounded() / 100,
             "presentP95Ms": (iv.p95 * 100).rounded() / 100
         ]
+        #if os(iOS)
+        let route = AVAudioSession.sharedInstance().currentRoute
+        extra["thermalState"] = ProcessInfo.processInfo.thermalState.rawValue
+        extra["lowPower"] = ProcessInfo.processInfo.isLowPowerModeEnabled
+        extra["battery"] = (Double(UIDevice.current.batteryLevel) * 100).rounded()
+        extra["charging"] = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+        extra["audioRoute"] = "\(route.inputs.first?.portName ?? "no input") → \(route.outputs.first?.portName ?? "no output")"
+        extra["audioState"] = audioEngine.stateSummary
+        #else
         if let w = ViewerWindowRef.current {
             extra["windowVisible"] = w.occlusionState.contains(.visible)
             extra["fullscreen"] = w.styleMask.contains(.fullScreen)
@@ -496,7 +610,19 @@ final class ViewerSession: ObservableObject {
                 extra["displayHz"] = (mode.refreshRate * 100).rounded() / 100
             }
         }
+        #endif
         return extra
+    }
+
+    /// The height the stats line quotes. The Mac's screens are close to 16:9, so it's the drawable's; on the iPad's
+    /// squarer screen a whole picture leaves bars, which aren't part of it.
+    private static func pictureHeight(source: (Int, Int), screen: (Int, Int)) -> Int {
+        #if os(iOS)
+        guard AppSettings.shared.scaling == .fit, source.0 > 0 else { return screen.1 }
+        return min(screen.1, Int((Double(screen.0) * Double(source.1) / Double(source.0)).rounded()))
+        #else
+        return screen.1
+        #endif
     }
 
     func showToast(_ message: String) {

@@ -39,8 +39,11 @@ struct PresentGate {
     /// Presents still waiting for the display.
     var inFlight: Int { started.count }
 
+    /// Whether frame generation is adding frames.
+    func isGenerating(at now: CFTimeInterval) -> Bool { now - lastGeneratedAt < Self.generatedHold }
+
     func limit(at now: CFTimeInterval) -> Int {
-        deepQueue || lockDetected || now - lastGeneratedAt < Self.generatedHold ? 2 : 1
+        deepQueue || lockDetected || isGenerating(at: now) ? 2 : 1
     }
 
     /// Notes a frame handed to the renderer. Returns true when this call detects the half-rate lock (log it once).
