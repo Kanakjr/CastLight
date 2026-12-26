@@ -120,7 +120,10 @@ final class MetalVideoRenderer: NSObject, MTKViewDelegate, @unchecked Sendable {
     /// How frames are timed on screen: while frame generation is adding frames, and otherwise. The Mac leaves both at
     /// `.immediate` and paces with `framePacing` instead.
     func setPresentTiming(generating: PresentTiming, otherwise: PresentTiming) {
-        lock.lock(); timingWhileGenerating = generating; timingOtherwise = otherwise; lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        timingWhileGenerating = generating
+        timingOtherwise = otherwise
+        presentGate.timedPresents = otherwise != .immediate
     }
     private var timingWhileGenerating: PresentTiming = .immediate
     private var timingOtherwise: PresentTiming = .immediate

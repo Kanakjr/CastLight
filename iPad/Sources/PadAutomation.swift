@@ -10,8 +10,8 @@ import VideoToolbox
 ///
 /// `-play card | pattern | <file in Documents>` opens a viewer, `-set key=value` overrides a setting for this run only
 /// (`yes` and `no` for switches), `-seconds` closes the viewer after that long, `-record` records meanwhile, and `-bench <file>` times the frame
-/// engines on a clip. Results go to Documents/automation.json and the session logs. Without `-play` or `-bench` none of
-/// this runs.
+/// engines on a clip. Results go to Documents/automation.json and the session logs. `-remove <file in Documents>` deletes
+/// a file such a run needed or made. Without these arguments none of this runs.
 @MainActor
 enum PadAutomation {
     private static let args = ProcessInfo.processInfo.arguments
@@ -19,12 +19,27 @@ enum PadAutomation {
         args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     }
 
-    static var isActive: Bool { args.contains("-play") || args.contains("-bench") }
+    /// True until the run is over; the app then behaves as if it had been opened normally.
+    private(set) static var isActive = args.contains("-play") || args.contains("-bench")
+
+    private static func finish(_ report: [String: Any], restoring saved: [String: Any]) {
+        write(report)
+        UserDefaults.standard.setVolatileDomain(saved, forName: UserDefaults.argumentDomain)
+        isActive = false
+    }
 
     static func run(with model: PadModel) {
+        // Clears away what a run left in Documents: there's no way to delete a file on the iPad from the Mac.
+        for (i, a) in args.enumerated() where a == "-remove" && i + 1 < args.count {
+            let file = URL.documentsDirectory.appendingPathComponent(args[i + 1]).standardizedFileURL
+            guard file.path.hasPrefix(URL.documentsDirectory.standardizedFileURL.path + "/") else { continue }
+            let removed = (try? FileManager.default.removeItem(at: file)) != nil
+            log("Automation", "\(removed ? "Removed" : "Couldn't remove") \(args[i + 1])")
+        }
         guard isActive else { return }
         // Overrides go in the argument domain, so they're never saved over the user's settings.
-        var overrides = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        let saved = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        var overrides = saved
         for (i, a) in args.enumerated() where a == "-set" && i + 1 < args.count {
             let parts = args[i + 1].split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
@@ -42,7 +57,7 @@ enum PadAutomation {
             if args.contains("-bench") {
                 let clip = value("-bench").map { URL.documentsDirectory.appendingPathComponent($0) }
                 let report = await EngineBench.run(clip: clip)
-                write(report)
+                finish(report, restoring: saved)
                 return
             }
             switch value("-play") {
@@ -67,7 +82,7 @@ enum PadAutomation {
                     try? await Task.sleep(for: .seconds(seconds))
                 }
                 model.close()
-                write(["finished": true])
+                finish(["finished": true], restoring: saved)
             }
         }
     }

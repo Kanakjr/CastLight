@@ -56,7 +56,15 @@ fi
 
 APP=build/ios/Build/Products/Release-iphoneos/CastLight.app
 echo "Installing…"
-xcrun devicectl device install app --device "$DEVICE" "$APP" >/dev/null
+# Over Wi-Fi the first try often fails while the iPad is asleep: it wakes the connection up.
+for try in 1 2 3 4; do
+  if xcrun devicectl device install app --device "$DEVICE" "$APP" >build/ios-install.log 2>&1; then break; fi
+  if [[ $try == 4 ]]; then
+    grep -m1 "ERROR" build/ios-install.log >&2 || true
+    fail "Couldn't install. Wake and unlock the iPad, check it's on the same Wi-Fi (or plug it in), and run this again."
+  fi
+  sleep 4
+done
 EXPIRES=$(security cms -D -i "$APP/embedded.mobileprovision" 2>/dev/null | plutil -extract ExpirationDate raw - 2>/dev/null || true)
 echo "Installed.${EXPIRES:+ This copy opens until $EXPIRES.}"
 

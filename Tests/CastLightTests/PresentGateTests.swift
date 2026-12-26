@@ -26,6 +26,14 @@ struct PresentGateTests {
         #expect(gate.limit(at: 11.1) == 1)
     }
 
+    @Test func timedPresentsLeaveRoomForTheNextFrame() {
+        var gate = PresentGate()
+        gate.timedPresents = true
+        let first = gate.canBegin(at: 0); #expect(first)
+        _ = gate.begin(at: 0)
+        let second = gate.canBegin(at: 1.0 / 60); #expect(second)
+    }
+
     @Test func filePlaybackAlwaysAllowsTwo() {
         let gate = PresentGate(deepQueue: true)
         #expect(gate.limit(at: 0) == 2)
