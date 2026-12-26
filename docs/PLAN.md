@@ -194,3 +194,4 @@ Sizes: S ≈ under an hour, M ≈ a few hours, L ≈ a day or more.
 - **Sound:** the card's USB audio, read and played in one callback, no input errors. It's only read while the route says the input is USB, so the iPad's own microphone can't be heard.
 - **Heat:** normal through about 3.5 minutes of play with frame generation. Frame generation pauses by itself if the iPad reports it's hot; that hasn't happened yet, so it's untested.
 - **Limits:** a free Apple ID signs it for 7 days at a time.
+- **Not checked on the iPad yet:** the timing table comes from trial builds, and the final one hasn't been measured again, Smoothest without added frames in particular (its trial dropped 27 of about 480 frames, which the room for a second waiting frame should fix); recording and screenshots; plugging the card in while the app is open; coming back from the background; Bluetooth sound; long sessions.
