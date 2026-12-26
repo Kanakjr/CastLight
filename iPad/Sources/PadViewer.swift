@@ -43,7 +43,8 @@ struct PadViewer: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
-                    .castGlassCapsule()
+                    // Not glass: blurring the moving picture behind it upset the frame timing for as long as it showed.
+                    .background(.black.opacity(0.68), in: Capsule())
                     .padding(.top, 14)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .transition(.opacity)

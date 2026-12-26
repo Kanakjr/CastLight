@@ -9,9 +9,9 @@ import VideoToolbox
 ///   xcrun devicectl device process launch --device <id> app.castlight.ipad -- -play pattern -seconds 30
 ///
 /// `-play card | pattern | <file in Documents>` opens a viewer, `-set key=value` overrides a setting for this run only
-/// (`yes` and `no` for switches), `-seconds` closes the viewer after that long, `-record` records meanwhile, and `-bench <file>` times the frame
-/// engines on a clip. Results go to Documents/automation.json and the session logs. `-remove <file in Documents>` deletes
-/// a file such a run needed or made. Without these arguments none of this runs.
+/// (`yes` and `no` for switches), `-seconds` closes the viewer after that long, `-record` records meanwhile,
+/// `-screenshot` takes one halfway, and `-bench <file>` times the frame engines on a clip. Results go to Documents/automation.json and the session logs.
+/// `-remove <file in Documents>` deletes a file such a run needed or made. Without these arguments none of this runs.
 @MainActor
 enum PadAutomation {
     private static let args = ProcessInfo.processInfo.arguments
@@ -63,24 +63,24 @@ enum PadAutomation {
             switch value("-play") {
             case "pattern": model.playTestPattern(SimulatorProfile(rawValue: value("-profile") ?? "") ?? .gta30In60_1080p)
             case "card":
-                guard let card = model.monitor.card else { write(["error": "No capture card connected"]); return }
+                guard let card = model.monitor.card else {
+                    finish(["error": "No capture card connected"], restoring: saved)
+                    return
+                }
                 model.play(card)
             case let file?: model.playFile(URL.documentsDirectory.appendingPathComponent(file))
             case nil: return
             }
             if let seconds = value("-seconds").flatMap(Double.init) {
-                if args.contains("-record") {
-                    // Everything but the first and last two seconds, with a screenshot halfway.
-                    try? await Task.sleep(for: .seconds(2))
-                    model.session?.toggleRecording()
-                    try? await Task.sleep(for: .seconds((seconds - 4) / 2))
-                    model.session?.takeScreenshot()
-                    try? await Task.sleep(for: .seconds((seconds - 4) / 2))
-                    model.session?.toggleRecording()
-                    try? await Task.sleep(for: .seconds(2))
-                } else {
-                    try? await Task.sleep(for: .seconds(seconds))
-                }
+                // A recording leaves out the first and last two seconds.
+                let record = args.contains("-record")
+                try? await Task.sleep(for: .seconds(2))
+                if record { model.session?.toggleRecording() }
+                try? await Task.sleep(for: .seconds((seconds - 4) / 2))
+                if args.contains("-screenshot") { model.session?.takeScreenshot() }
+                try? await Task.sleep(for: .seconds((seconds - 4) / 2))
+                if record { model.session?.toggleRecording() }
+                try? await Task.sleep(for: .seconds(2))
                 model.close()
                 finish(["finished": true], restoring: saved)
             }
